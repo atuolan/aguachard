@@ -6,31 +6,84 @@
     </div>
     <div class="inline-drawer-content">
       <div class="keepalive-status-row">
-        <span class="keepalive-dot" :class="{ active: isPlaying }"></span>
-        <span>{{ isPlaying ? '保活中' : '未啟動' }}</span>
+        <span class="keepalive-dot" :class="{ active: isActive, standby: isPlaying && !isActive }"></span>
+        <span>{{ !isPlaying ? '未啟動' : isActive ? '保活中' : '待命中（送出訊息後開始保活）' }}</span>
       </div>
       <p class="keepalive-hint">
         <template v-if="settings.streamMode === 'pip'"
           >📌 PiP 模式：不搶音樂。請先點小窗的 🖼 手動進入子母畫面再切出去，上滑不一定會自動進入</template
         >
-        <template v-else>🎵 音頻模式：佔鎖屏媒體控制欄，保活最穩，會暫停背景音樂</template>
+        <template v-else-if="isAmbient"
+          >🍃 背景環境音模式：和音樂、遊戲同時播放，不暫停背景音樂、不佔控制中心</template
+        >
+        <template v-else>🎵 音頻模式：佔鎖屏媒體控制欄，會暫停背景音樂</template>
       </p>
       <p v-if="settings.streamMode === 'pip' && isIOS" class="keepalive-hint keepalive-warn">
         ⚠️ iOS：子母畫面小窗開著時可保活，但鎖屏後小窗會暫停、生成可能中斷。需要關螢幕等待請改用 🎵 音頻模式
       </p>
       <div class="keepalive-btn-row">
-        <button class="menu_button keepalive-btn" @click="toggle">{{ isPlaying ? '⏹ 停止保活' : '▶ 啟動保活' }}</button>
+        <button class="menu_button keepalive-btn" @click="toggle">
+          {{ isDetectMode ? (isPlaying ? '⏹ 停用偵測' : '▶ 啟用偵測') : isPlaying ? '⏹ 停止保活' : '▶ 啟動保活' }}
+        </button>
       </div>
       <div class="keepalive-section">
         <div style="margin-bottom: 8px">保活模式：</div>
         <label class="keepalive-checkbox-label"
+          ><input v-model="settings.streamMode" type="radio" value="ambient" @change="onModeChange" /> 🍃
+          背景環境音模式（不搶音樂，可鎖屏）</label
+        >
+        <p v-if="isTauriTavern" class="keepalive-hint keepalive-sub-option">
+          TT 裡背景主要靠 TT 內建保護，這個模式不會暫停音樂，多測試看看
+        </p>
+        <p v-else-if="!audioSessionSupported" class="keepalive-hint keepalive-sub-option">
+          如果保活有問題，可以問作者
+        </p>
+        <label class="keepalive-checkbox-label"
           ><input v-model="settings.streamMode" type="radio" value="audio" @change="onModeChange" /> 🎵
-          音頻模式（保活最穩，可鎖屏）</label
+          音頻模式（會暫停音樂、佔控制中心，可鎖屏）</label
         >
         <label class="keepalive-checkbox-label"
           ><input v-model="settings.streamMode" type="radio" value="pip" @change="onModeChange" /> 📌 PiP
           影片模式（不搶音樂，iOS 需保持亮屏）</label
         >
+      </div>
+      <div class="keepalive-section">
+        <div style="margin-bottom: 8px">保活時機：</div>
+        <label class="keepalive-checkbox-label"
+          ><input v-model="settings.trigger" type="radio" value="always" @change="onModeChange" /> ⏺
+          常駐保活（啟動後一直保活）</label
+        >
+        <label class="keepalive-checkbox-label"
+          ><input
+            v-model="settings.trigger"
+            type="radio"
+            value="generation"
+            :disabled="settings.streamMode === 'pip'"
+            @change="onModeChange"
+          />
+          ⚡ 僅生成時保活（按送出後開始，生成結束後延遲停止）</label
+        >
+        <p v-if="settings.streamMode === 'pip'" class="keepalive-hint">PiP 模式不支援僅生成時保活，一律常駐</p>
+        <template v-else-if="settings.trigger === 'generation'">
+          <div class="keepalive-delay-row">
+            <span>生成結束後</span>
+            <label v-for="sec in IDLE_STOP_DELAY_OPTIONS" :key="sec" class="keepalive-checkbox-label"
+              ><input v-model="settings.idleStopDelay" type="radio" :value="sec" /> {{ sec }} 秒</label
+            >
+            <span>停止</span>
+          </div>
+          <p class="keepalive-hint">太短的話，生成後的變數更新或旁支生成可能在背景被凍結；遇到這種情況請調長</p>
+          <p v-if="!isAmbient" class="keepalive-hint keepalive-warn">
+            ⚠️ 每次送出都會暫停你正在聽的背景音樂，保活停止後系統不會自動恢復播放
+          </p>
+        </template>
+      </div>
+      <div class="keepalive-section">
+        <div style="margin-bottom: 8px">背景診斷：</div>
+        <p class="keepalive-hint" :class="{ 'keepalive-warn': !diag.reportOk }">
+          {{ diag.report || '還沒有紀錄。保活中切到背景超過 30 秒再回來，這裡會顯示背景期間心跳有沒有停' }}
+        </p>
+        <p class="keepalive-hint">本次啟動後，被打斷又自動恢復：{{ diag.recoveries }} 次</p>
       </div>
       <div class="keepalive-section">
         <div class="keepalive-status-row">
@@ -74,10 +127,13 @@
 import { klona } from 'klona';
 import { computed, onUnmounted, ref, watch } from 'vue';
 
-const KEEPALIVE_VERSION = 'v2';
+const KEEPALIVE_VERSION = 'v4';
 console.info(`[保活] 腳本已加載 ${KEEPALIVE_VERSION}`);
 
+// 本機產生的靜音音檔載入失敗時才用這個遠端檔
 const SILENT_AUDIO_URL = 'https://bqb.aguacloud.uk/%E7%84%A1%E8%81%B2%E9%9F%B3%E9%A0%BB10%E5%88%86%E9%90%98.m4a';
+// Worker 心跳間隔；背景診斷用它判斷心跳是不是停了
+const HEARTBEAT_MS = 15_000;
 // H.264 Baseline、854×480 5fps、10 分鐘、215 KB
 // 必須保留（靜音的）音軌：iOS 對無音軌影片會以 NotSupportedError 拒絕 PiP
 const SILENT_VIDEO_URL = 'https://aguacloudreve.aguacloud.uk/f/gOpIR/pip%E4%BF%9D%E6%B4%BB_silent_audio.mp4';
@@ -87,17 +143,40 @@ const TAB_H = 36;
 const QR_BUTTON_NAME = '▶ 啟動保活';
 const QR_BUTTON_NAME_STOP = '⏹ 停止保活';
 
+// 僅生成時保活：生成結束後再等一段時間才停（秒數由使用者選），留給 MVU 更新、旁支生成與通知收尾，連續重骰也不會一停一開
+const IDLE_STOP_DELAY_OPTIONS = [10, 15, 20] as const;
+// 酒館助手的旁支生成若出錯沒發結束事件，超過這個時間就不再當成進行中
+const HELPER_GENERATION_STALE_MS = 10 * 60_000;
+// 這些按鈕按下時就在手勢內開始播放；iOS 只允許在使用者點擊當下起播
+const TRIGGER_SELECTOR = '#send_but, #option_regenerate, #option_continue, #mes_continue, #mes_impersonate, .swipe_right';
+
+// 背景環境音模式靠 navigator.audioSession（WebKit，iOS 16.4+）把音訊類別設成 ambient；
+// 偵測不到時照樣能選，只是改不了音訊類別，實際效果等同音頻模式
+const audioSessionSupported = 'audioSession' in window.parent.navigator || 'audioSession' in navigator;
+console.info(`[保活] audioSession ${audioSessionSupported ? '可用' : '偵測不到'}`);
+const DEFAULT_MODE = 'ambient';
+
 const Settings = z
   .object({
     showQrButton: z.boolean().default(false),
-    streamMode: z.enum(['audio', 'pip']).default('audio').catch('audio'),
+    // ambient：背景環境音（可和其他聲音同時播放）；audio：一般媒體播放；pip：子母畫面影片
+    streamMode: z.enum(['ambient', 'audio', 'pip']).default(DEFAULT_MODE).catch(DEFAULT_MODE),
+    trigger: z.enum(['always', 'generation']).default('always').catch('always'),
+    // 生成結束後幾秒停止保活（秒）
+    idleStopDelay: z
+      .union([z.literal(10), z.literal(15), z.literal(20)])
+      .default(20)
+      .catch(20),
     keepAliveEnabled: z.boolean().default(false),
     notifyEnabled: z.boolean().default(false),
   })
   .prefault({});
 let initialSettings: z.infer<typeof Settings>;
 try {
-  initialSettings = Settings.parse(getVariables({ type: 'script' }) ?? {});
+  const raw = getVariables({ type: 'script' }) ?? {};
+  // 舊版的「混音」開關併入背景環境音模式
+  if (raw.mixMode === true && raw.streamMode === 'audio') raw.streamMode = 'ambient';
+  initialSettings = Settings.parse(raw);
 } catch (e) {
   console.warn('[保活] settings 解析失敗，使用默認值:', e);
   initialSettings = Settings.parse({});
@@ -105,12 +184,26 @@ try {
 const settings = ref(initialSettings);
 watch(settings, val => replaceVariables(klona(val), { type: 'script' }), { deep: true });
 
+// isPlaying：使用者已啟動（常駐模式下即保活中，偵測模式下可能只是待命）
+// isActive：媒體與心跳真正在跑
 const isPlaying = ref(false);
+const isActive = ref(false);
+// PiP 每次都要手動進子母畫面，不適合跟著生成開關，只有兩種音訊模式能用偵測
+const isDetectMode = computed(() => settings.value.trigger === 'generation' && settings.value.streamMode !== 'pip');
+const isAmbient = computed(() => settings.value.streamMode === 'ambient');
 
 // iPadOS 桌面模式的 UA 是 Macintosh，用觸控點數區分
 const isIOS = (() => {
   const nav = window.parent.navigator;
   return /iPad|iPhone|iPod/.test(nav.userAgent) || (/Macintosh/.test(nav.userAgent) && nav.maxTouchPoints > 1);
+})();
+// TauriTavern 開了 withGlobalTauri，主頁面會有 window.__TAURI__
+const isTauriTavern = (() => {
+  try {
+    return '__TAURI__' in window.parent || '__TAURI_INTERNALS__' in window.parent;
+  } catch {
+    return false;
+  }
 })();
 
 // 用物件包裝可變狀態，避免 Vue <script setup> 把 let 編譯成 const
@@ -124,9 +217,27 @@ const S = {
   webLockAbortController: null as AbortController | null,
   broadcastChannel: null as BroadcastChannel | null,
   broadcastTimer: null as ReturnType<typeof setInterval> | null,
-  userInteracted: false,
   pipVideoEl: null as HTMLVideoElement | null,
+  idleTimer: null as ReturnType<typeof setTimeout> | null,
+  // 酒館助手 generate/generateRaw 的進行中生成：id → 開始時間
+  helperGenerations: new Map<string, number>(),
+  silentBlobUrl: null as string | null,
+  // 已改過 navigator.audioSession.type，停止時要還原
+  audioSessionTouched: false,
+  // 播放被拒（缺使用者手勢），已掛上點一下就恢復的監聽
+  gestureArmed: false,
 };
+
+// 背景診斷：切到背景時心跳還有沒有在跑
+const diag = ref({
+  recoveries: 0,
+  hiddenAt: null as number | null,
+  hiddenBeats: 0,
+  // 在背景時因生成結束而正常停止保活的時間
+  idleStoppedAt: null as number | null,
+  report: '',
+  reportOk: true,
+});
 
 // 控制中心／鎖屏「正在播放」顯示的名稱。
 // 要用播放元素所在視窗自己的 MediaMetadata，跨 iframe 混用建構子會拋錯
@@ -398,7 +509,8 @@ function releaseWebLock() {
 function startSilentOscillator() {
   if (S.audioCtx) return;
   try {
-    S.audioCtx = new AudioContext();
+    // playback 讓音訊執行緒用較大的緩衝、較少喚醒，比預設的 interactive 省電
+    S.audioCtx = new AudioContext({ latencyHint: 'playback' });
     S.gainNode = S.audioCtx.createGain();
     S.gainNode.gain.value = 0.001;
     S.oscillator = S.audioCtx.createOscillator();
@@ -424,65 +536,180 @@ function stopSilentOscillator() {
   S.audioCtx?.close().catch(() => {});
   S.audioCtx = null;
 }
+// 偵測模式閒置時用：暫停而不關閉，下次生成時不必再靠手勢建立新的 AudioContext
+function suspendSilentOscillator() {
+  if (S.audioCtx?.state === 'running') S.audioCtx.suspend().catch(() => {});
+}
+
+// ---------- 音訊類別（背景環境音） ----------
+// navigator.audioSession 是 WebKit 的 Audio Session API；ambient 會和其他 App 的聲音同時播放，
+// 不暫停音樂、不佔控制中心。iframe 與酒館主頁各有一個 navigator，兩邊都設
+function setAudioSessionType(type: string) {
+  for (const win of [window, window.parent]) {
+    try {
+      const session = (win.navigator as any).audioSession;
+      if (session && session.type !== type) session.type = type;
+    } catch (e) {
+      console.warn('[保活] 設定音訊類別失敗:', e);
+    }
+  }
+}
+function applyAudioSession() {
+  if (!audioSessionSupported) return;
+  if (isAmbient.value) {
+    setAudioSessionType('ambient');
+    S.audioSessionTouched = true;
+  } else {
+    restoreAudioSession();
+  }
+}
+function restoreAudioSession() {
+  if (!S.audioSessionTouched) return;
+  setAudioSessionType('auto');
+  S.audioSessionTouched = false;
+}
+
+// ---------- 缺手勢時點一下恢復 ----------
+// iOS 只允許在使用者點擊當下起播；酒館重新載入後自動啟動的保活會被拒，要等使用者點一下
+function onGestureResume() {
+  disarmGestureResume();
+  resumeIfNeeded();
+}
+function armGestureResume() {
+  if (S.gestureArmed) return;
+  S.gestureArmed = true;
+  const doc = window.parent.document;
+  // touchstart 不算啟用播放的手勢，要用 touchend / click
+  doc.addEventListener('click', onGestureResume, { capture: true });
+  doc.addEventListener('touchend', onGestureResume, { capture: true });
+  if (document.visibilityState === 'visible') toastr.info('點一下畫面就會恢復保活', '🎵 保活', { timeOut: 6000 });
+}
+function disarmGestureResume() {
+  if (!S.gestureArmed) return;
+  S.gestureArmed = false;
+  const doc = window.parent.document;
+  doc.removeEventListener('click', onGestureResume, { capture: true });
+  doc.removeEventListener('touchend', onGestureResume, { capture: true });
+}
 
 // ---------- 靜音 <audio> + Media Session ----------
+// 在本機產生 10 秒 8kHz 8-bit 單聲道的全靜音 WAV（約 80 KB），不必從網路下載
+function createSilentWavUrl(seconds = 10, sampleRate = 8000) {
+  const n = seconds * sampleRate;
+  const buf = new ArrayBuffer(44 + n);
+  const v = new DataView(buf);
+  const str = (offset: number, s: string) => {
+    for (let i = 0; i < s.length; i++) v.setUint8(offset + i, s.charCodeAt(i));
+  };
+  str(0, 'RIFF');
+  v.setUint32(4, 36 + n, true);
+  str(8, 'WAVE');
+  str(12, 'fmt ');
+  v.setUint32(16, 16, true);
+  v.setUint16(20, 1, true); // PCM
+  v.setUint16(22, 1, true); // 單聲道
+  v.setUint32(24, sampleRate, true);
+  v.setUint32(28, sampleRate, true); // byte rate
+  v.setUint16(32, 1, true); // block align
+  v.setUint16(34, 8, true); // 8-bit
+  str(36, 'data');
+  v.setUint32(40, n, true);
+  new Uint8Array(buf, 44).fill(128); // 8-bit PCM 的靜音是 128
+  return URL.createObjectURL(new Blob([buf], { type: 'audio/wav' }));
+}
 function setupMediaSession() {
   if (!('mediaSession' in navigator)) return;
   setMediaSessionTitle(window);
   navigator.mediaSession.setActionHandler('play', () => S.silentAudioEl?.play().catch(() => {}));
   navigator.mediaSession.setActionHandler('pause', () => S.silentAudioEl?.play().catch(() => {}));
 }
-function startSilentAudio() {
+function clearMediaSession() {
+  if (!('mediaSession' in navigator)) return;
+  navigator.mediaSession.metadata = null;
+  navigator.mediaSession.setActionHandler('play', null);
+  navigator.mediaSession.setActionHandler('pause', null);
+}
+function createSilentAudio() {
   if (S.silentAudioEl) return;
   try {
-    S.silentAudioEl = new Audio(SILENT_AUDIO_URL);
-    S.silentAudioEl.loop = true;
-    S.silentAudioEl.volume = 0.001;
-    S.silentAudioEl.addEventListener('ended', () => {
-      if (isPlaying.value) S.silentAudioEl?.play().catch(() => {});
+    S.silentBlobUrl ??= createSilentWavUrl();
+    const el = new Audio(S.silentBlobUrl);
+    el.loop = true;
+    // 只在桌面瀏覽器有效：iOS 的 volume 唯讀、固定是 1，聽不見全靠音檔本身是靜音
+    el.volume = 0.001;
+    el.preload = 'auto';
+    let fellBack = false;
+    el.addEventListener('error', () => {
+      if (el !== S.silentAudioEl || fellBack) return;
+      fellBack = true;
+      console.warn('[保活] 本機靜音音檔無法播放，改用遠端音檔');
+      el.src = SILENT_AUDIO_URL;
+      if (isActive.value) startSilentAudio();
     });
-    S.silentAudioEl.addEventListener('pause', () => {
-      if (isPlaying.value) setTimeout(() => S.silentAudioEl?.play().catch(() => {}), 500);
+    el.addEventListener('ended', () => {
+      if (el === S.silentAudioEl && isActive.value) startSilentAudio();
     });
-    S.silentAudioEl
-      .play()
-      .then(() => {
-        setupMediaSession();
-        console.info('[保活] 靜音音頻已啟動');
-      })
-      .catch(e => console.warn('[保活] 靜音音頻播放失敗:', e));
+    // 保活中卻被暫停＝被系統或其他 App 打斷（來電、Siri、獨佔音訊的 App）
+    el.addEventListener('pause', () => {
+      if (el !== S.silentAudioEl || !isActive.value) return;
+      diag.value.recoveries++;
+      console.info(`[保活] 音頻被打斷，自動恢復（第 ${diag.value.recoveries} 次）`);
+      setTimeout(() => {
+        if (isActive.value && S.silentAudioEl?.paused) startSilentAudio();
+      }, 500);
+    });
+    S.silentAudioEl = el;
   } catch (e) {
     console.warn('[保活] 靜音音頻建立失敗:', e);
   }
 }
+// 同一個 <audio> 在手勢內播過一次後，iOS 之後通常允許它不經手勢再播，所以偵測模式閒置時只暫停、不銷毀
+function startSilentAudio() {
+  createSilentAudio();
+  applyAudioSession();
+  S.silentAudioEl
+    ?.play()
+    .then(() => {
+      // 環境音本來就不會進控制中心，不設定媒體資訊
+      if (isAmbient.value) clearMediaSession();
+      else setupMediaSession();
+      console.info(`[保活] 靜音音頻已啟動${isAmbient.value ? '（背景環境音）' : ''}`);
+    })
+    .catch(e => {
+      console.warn('[保活] 靜音音頻播放失敗:', e);
+      if (e?.name === 'NotAllowedError' && isActive.value) armGestureResume();
+    });
+}
+function pauseSilentAudio() {
+  S.silentAudioEl?.pause();
+  clearMediaSession();
+}
 function stopSilentAudio() {
   if (S.silentAudioEl) {
-    S.silentAudioEl.pause();
-    S.silentAudioEl.src = '';
-    S.silentAudioEl.load();
+    const el = S.silentAudioEl;
     S.silentAudioEl = null;
+    el.pause();
+    // 移除 src 而不是設成空字串：空字串會觸發 error 事件
+    el.removeAttribute('src');
+    el.load();
   }
-  if ('mediaSession' in navigator) {
-    navigator.mediaSession.metadata = null;
-    navigator.mediaSession.setActionHandler('play', null);
-    navigator.mediaSession.setActionHandler('pause', null);
-  }
+  clearMediaSession();
 }
 
 function resumeIfNeeded() {
-  if (!isPlaying.value) return;
+  if (!isActive.value) return;
   const mode = settings.value.streamMode;
+  // 起播前先定好音訊類別；PiP 模式則還原
+  applyAudioSession();
   if (mode === 'pip') {
     if (S.pipVideoEl?.paused) S.pipVideoEl.play().catch(() => {});
     else if (!S.pipVideoEl) startPipVideo();
     return;
   }
-  if (S.audioCtx?.state === 'suspended') S.audioCtx.resume().catch(() => {});
+  // iOS 被來電等打斷時是非標準的 interrupted 狀態，不只 suspended
+  if (S.audioCtx && S.audioCtx.state !== 'running' && S.audioCtx.state !== 'closed') S.audioCtx.resume().catch(() => {});
   else if (!S.audioCtx) startSilentOscillator();
-  if (mode === 'audio') {
-    if (S.silentAudioEl?.paused) S.silentAudioEl.play().catch(() => {});
-    else if (!S.silentAudioEl) startSilentAudio();
-  }
+  if (!S.silentAudioEl || S.silentAudioEl.paused) startSilentAudio();
 }
 function onModeChange() {
   if (isPlaying.value) {
@@ -494,15 +721,21 @@ function onModeChange() {
 // ---------- Web Worker 心跳 ----------
 function startHeartbeatWorker() {
   if (S.heartbeatWorker) return;
-  const code = `let t=null;self.onmessage=e=>{if(e.data==='start')t=setInterval(()=>{self.postMessage('ping');try{fetch(self.location.origin||'/',{method:'HEAD',mode:'no-cors'}).catch(()=>{})}catch{}},15000);else if(e.data==='stop'){clearInterval(t);t=null;}};`;
+  // 只發 ping 不打網路：定時 HEAD 請求會反覆喚醒行動網路，耗電發熱且對保活沒有幫助
+  const code = `let t=null;self.onmessage=e=>{if(e.data==='start')t=setInterval(()=>self.postMessage('ping'),${HEARTBEAT_MS});else if(e.data==='stop'){clearInterval(t);t=null;}};`;
   const blob = new Blob([code], { type: 'application/javascript' });
   S.workerBlobUrl = URL.createObjectURL(blob);
   S.heartbeatWorker = new Worker(S.workerBlobUrl);
-  S.heartbeatWorker.onmessage = () => resumeIfNeeded();
+  S.heartbeatWorker.onmessage = () => {
+    recordHiddenBeat();
+    resumeIfNeeded();
+    // 補抓漏發的結束事件
+    scheduleIdleStop();
+  };
   S.heartbeatWorker.onerror = () => {
     console.warn('[保活] 心跳 Worker 終止，重啟中');
     cleanupWorker();
-    if (isPlaying.value) setTimeout(startHeartbeatWorker, 1000);
+    if (isActive.value) setTimeout(startHeartbeatWorker, 1000);
   };
   S.heartbeatWorker.postMessage('start');
 }
@@ -523,7 +756,7 @@ function startBroadcastHeartbeat() {
     S.broadcastChannel = new BroadcastChannel('tavern-keepalive');
     S.broadcastChannel.onmessage = () => {
       resumeIfNeeded();
-      if (!S.heartbeatWorker && isPlaying.value) startHeartbeatWorker();
+      if (!S.heartbeatWorker && isActive.value) startHeartbeatWorker();
     };
     S.broadcastTimer = setInterval(() => {
       try {
@@ -545,25 +778,78 @@ function stopBroadcastHeartbeat() {
   S.broadcastChannel = null;
 }
 
-// ---------- 用戶互動偵測 ----------
-function onFirstInteraction() {
-  if (S.userInteracted) return;
-  S.userInteracted = true;
-  window.parent.document.removeEventListener('click', onFirstInteraction, { capture: true });
-  window.parent.document.removeEventListener('touchstart', onFirstInteraction, { capture: true });
-  resumeIfNeeded();
+// ---------- 背景診斷 ----------
+// 記錄背景期間最長的心跳間隔：頁面被凍結時心跳會停，最長間隔就會遠超過 HEARTBEAT_MS。
+// 不只看最後一次心跳，因為解凍瞬間可能先補發一次心跳、才收到 visibilitychange
+const D = {
+  prevBeat: 0,
+  maxGap: 0,
+};
+function fmtDuration(ms: number) {
+  const sec = Math.round(ms / 1000);
+  if (sec < 60) return `${sec} 秒`;
+  const min = Math.floor(sec / 60);
+  if (min < 60) return `${min} 分 ${sec % 60} 秒`;
+  return `${Math.floor(min / 60)} 小時 ${min % 60} 分`;
 }
+function noteGap(now: number) {
+  D.maxGap = Math.max(D.maxGap, now - D.prevBeat);
+  D.prevBeat = now;
+}
+function recordHiddenBeat() {
+  const d = diag.value;
+  if (d.hiddenAt === null || d.idleStoppedAt !== null) return;
+  d.hiddenBeats++;
+  noteGap(Date.now());
+}
+// 在背景時保活停止（生成結束），之後沒有心跳是正常的
+function recordHiddenStop() {
+  const d = diag.value;
+  if (d.hiddenAt === null || d.idleStoppedAt !== null) return;
+  d.idleStoppedAt = Date.now();
+  noteGap(d.idleStoppedAt);
+}
+function onVisibilityDiag() {
+  const d = diag.value;
+  const now = Date.now();
+  if (document.visibilityState === 'hidden') {
+    if (!isActive.value) return;
+    d.hiddenAt = now;
+    d.hiddenBeats = 0;
+    d.idleStoppedAt = null;
+    D.prevBeat = now;
+    D.maxGap = 0;
+    return;
+  }
+  if (d.hiddenAt === null) return;
+  const hiddenAt = d.hiddenAt;
+  d.hiddenAt = null;
+  const away = now - hiddenAt;
+  // 太短看不出心跳有沒有停
+  if (away < HEARTBEAT_MS * 2) return;
+  if (d.idleStoppedAt === null) noteGap(now);
+  // 背景計時器可能被放慢，間隔在三倍以內都算還活著
+  const ok = D.maxGap <= HEARTBEAT_MS * 3;
+  let text = `上次背景 ${fmtDuration(away)}，心跳 ${d.hiddenBeats} 次，最長間隔 ${fmtDuration(D.maxGap)}`;
+  if (d.idleStoppedAt !== null) text += `；第 ${fmtDuration(d.idleStoppedAt - hiddenAt)} 生成結束、照設定停止保活`;
+  text += ok ? '。期間一直在跑 ✅' : '。中間停過，頁面在背景被凍結 ❌';
+  d.report = `${text}（${new Date(now).toLocaleTimeString()}，${isAmbient.value ? `背景環境音${audioSessionSupported ? '' : '・未偵測到 audioSession'}` : settings.value.streamMode === 'pip' ? 'PiP' : '音頻'}）`;
+  d.reportOk = ok;
+  console.info(`[保活] 背景診斷：${d.report}`);
+  if (!ok) toastr.warning(text, '🎵 保活', { timeOut: 8000 });
+}
+document.addEventListener('visibilitychange', onVisibilityDiag);
 
 // ---------- 頁面生命週期 ----------
 function handleVisibility() {
-  if (document.visibilityState === 'visible' && isPlaying.value) {
+  if (document.visibilityState === 'visible' && isActive.value) {
     resumeIfNeeded();
     if (!S.webLockAbortController) acquireWebLock();
     if (!S.heartbeatWorker) startHeartbeatWorker();
   }
 }
 function handleResume() {
-  if (!isPlaying.value) return;
+  if (!isActive.value) return;
   resumeIfNeeded();
   if (!S.webLockAbortController) acquireWebLock();
   if (!S.heartbeatWorker) startHeartbeatWorker();
@@ -589,23 +875,96 @@ watch(
   () => syncQrButtons(isPlaying.value),
 );
 
+// ---------- 僅生成時保活 ----------
+// 主生成看酒館的 body[data-generating]（出錯也會被清掉），旁支生成看酒館助手的事件
+function isGenerating() {
+  const now = Date.now();
+  for (const [id, startedAt] of S.helperGenerations) {
+    if (now - startedAt > HELPER_GENERATION_STALE_MS) S.helperGenerations.delete(id);
+  }
+  return window.parent.document.body.dataset.generating === 'true' || S.helperGenerations.size > 0;
+}
+function cancelIdleStop() {
+  if (S.idleTimer) {
+    clearTimeout(S.idleTimer);
+    S.idleTimer = null;
+  }
+}
+function scheduleIdleStop() {
+  if (!isDetectMode.value || !isActive.value || S.idleTimer || isGenerating()) return;
+  S.idleTimer = setTimeout(() => {
+    S.idleTimer = null;
+    // 還在生成就等下一次結束事件或心跳再判斷
+    if (!isGenerating()) deactivate();
+  }, settings.value.idleStopDelay * 1000);
+}
+function onGenerationStart() {
+  if (!isPlaying.value || !isDetectMode.value) return;
+  cancelIdleStop();
+  activate();
+}
+// 必須在使用者手勢的同一個呼叫堆疊裡起播，所以直接掛在點擊與按鍵上，不等生成事件
+function onTriggerClick(e: Event) {
+  if ((e.target as Element | null)?.closest?.(TRIGGER_SELECTOR)) activate();
+}
+function onTriggerKeydown(e: KeyboardEvent) {
+  if (e.key !== 'Enter' || e.shiftKey || e.isComposing) return;
+  if ((e.target as Element | null)?.id === 'send_textarea') activate();
+}
+function armDetection() {
+  createSilentAudio();
+  window.parent.document.addEventListener('click', onTriggerClick, { capture: true });
+  window.parent.document.addEventListener('keydown', onTriggerKeydown, { capture: true });
+}
+function disarmDetection() {
+  window.parent.document.removeEventListener('click', onTriggerClick, { capture: true });
+  window.parent.document.removeEventListener('keydown', onTriggerKeydown, { capture: true });
+}
+
 // ---------- 主控 ----------
+// start/stop：使用者開關；activate/deactivate：媒體與心跳真正開關。常駐模式兩者同步，偵測模式跟著生成走
+function activate() {
+  if (!isPlaying.value) return;
+  if (!isActive.value) {
+    isActive.value = true;
+    acquireWebLock();
+    startHeartbeatWorker();
+    startBroadcastHeartbeat();
+    resumeIfNeeded();
+    console.info('[保活] 保活中');
+  }
+  // 按了送出卻沒有真的生成時，也會在延遲後自動停止
+  scheduleIdleStop();
+}
+function deactivate() {
+  if (!isActive.value) return;
+  isActive.value = false;
+  recordHiddenStop();
+  cancelIdleStop();
+  releaseWebLock();
+  stopPipVideo();
+  suspendSilentOscillator();
+  pauseSilentAudio();
+  cleanupWorker();
+  stopBroadcastHeartbeat();
+  disarmGestureResume();
+  if (isPlaying.value) console.info('[保活] 生成已結束，回到待命');
+}
 function start() {
   if (isPlaying.value) return;
   isPlaying.value = true;
   settings.value.keepAliveEnabled = true;
-  acquireWebLock();
-  startHeartbeatWorker();
-  startBroadcastHeartbeat();
-  const mode = settings.value.streamMode;
-  resumeIfNeeded();
-  if (!S.userInteracted) {
-    window.parent.document.addEventListener('click', onFirstInteraction, { once: true, capture: true });
-    window.parent.document.addEventListener('touchstart', onFirstInteraction, { once: true, capture: true });
-  }
+  diag.value.recoveries = 0;
   document.addEventListener('visibilitychange', handleVisibility);
   document.addEventListener('resume', handleResume);
   syncQrButtons(true);
+  const mode = settings.value.streamMode;
+  if (isDetectMode.value) {
+    armDetection();
+    console.info('[保活] 已啟用偵測，送出訊息後開始保活');
+    return;
+  }
+  activate();
   if (mode === 'pip') toastr.info('請點小窗開啟子母畫面，開啟後才算真正保活', '📌 PiP 保活');
   console.info(`[保活] 已啟動（${mode} 模式）`);
 }
@@ -613,14 +972,11 @@ function stop() {
   if (!isPlaying.value) return;
   isPlaying.value = false;
   settings.value.keepAliveEnabled = false;
-  releaseWebLock();
-  stopPipVideo();
+  disarmDetection();
+  deactivate();
   stopSilentOscillator();
   stopSilentAudio();
-  cleanupWorker();
-  stopBroadcastHeartbeat();
-  window.parent.document.removeEventListener('click', onFirstInteraction, { capture: true });
-  window.parent.document.removeEventListener('touchstart', onFirstInteraction, { capture: true });
+  restoreAudioSession();
   document.removeEventListener('visibilitychange', handleVisibility);
   document.removeEventListener('resume', handleResume);
   syncQrButtons(false);
@@ -715,15 +1071,38 @@ function sendNotification() {
   const charName = getCurrentCharacterName() ?? 'TA';
   void showNotification(`${charName} 回應你了`, { body: '我們的故事還在延續...', icon: '/favicon.ico' });
 }
-const genListener = eventOn(tavern_events.GENERATION_ENDED, () => sendNotification());
+const genListener = eventOn(tavern_events.GENERATION_ENDED, () => {
+  sendNotification();
+  scheduleIdleStop();
+});
+const genStartListener = eventOn(tavern_events.GENERATION_STARTED, (_type, _option, dryRun) => {
+  if (!dryRun) onGenerationStart();
+});
+// 酒館助手停止生成時會帶上生成 id，按酒館停止鈕則沒有參數
+const genStopListener = eventOn(tavern_events.GENERATION_STOPPED, (id?: unknown) => {
+  if (typeof id === 'string') S.helperGenerations.delete(id);
+  scheduleIdleStop();
+});
+const helperStartListener = eventOn(iframe_events.GENERATION_STARTED, id => {
+  S.helperGenerations.set(id, Date.now());
+  onGenerationStart();
+});
+const helperEndListener = eventOn(iframe_events.GENERATION_ENDED, (_text, id) => {
+  S.helperGenerations.delete(id);
+  scheduleIdleStop();
+});
 
-window.parent.document.addEventListener('click', onFirstInteraction, { once: true, capture: true });
-window.parent.document.addEventListener('touchstart', onFirstInteraction, { once: true, capture: true });
 if (settings.value.keepAliveEnabled) start();
 
 onUnmounted(() => {
   stop();
+  document.removeEventListener('visibilitychange', onVisibilityDiag);
+  if (S.silentBlobUrl) URL.revokeObjectURL(S.silentBlobUrl);
   genListener.stop();
+  genStartListener.stop();
+  genStopListener.stop();
+  helperStartListener.stop();
+  helperEndListener.stop();
   startListener.stop();
   stopListener.stop();
 });
@@ -762,11 +1141,27 @@ onUnmounted(() => {
   background-color: #4caf50;
   box-shadow: 0 0 6px #4caf50;
 }
+.keepalive-delay-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 12px;
+  margin: 4px 0 6px;
+}
+.keepalive-delay-row .keepalive-checkbox-label {
+  margin-bottom: 0;
+}
+.keepalive-dot.standby {
+  background-color: #e8a33d;
+}
 .keepalive-hint {
   font-size: 12px;
   color: var(--SmartThemeEmColor);
   font-style: italic;
   margin: 0 0 10px 0;
+}
+.keepalive-sub-option {
+  margin-left: 22px;
 }
 .keepalive-warn {
   color: #e8a33d;
