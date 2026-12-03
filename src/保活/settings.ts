@@ -1,0 +1,75 @@
+import { klona } from 'klona';
+import { ref, watch } from 'vue';
+
+export const DEFAULT_MODE = 'ambient';
+
+// 收藏只存歌的編號和顯示用資料；播放網址會過期，每次播放時再拿
+export const TrackSchema = z.object({
+  source: z.enum(['qq', 'netease']),
+  id: z.string().min(1),
+  title: z.string(),
+  artist: z.string().default(''),
+  album: z.string().default(''),
+  cover: z.string().default(''),
+  // 網易雲的封面要另外用 pic_id 換網址
+  picId: z.string().default(''),
+  // 秒；搜尋結果沒給就是 0
+  duration: z.number().default(0),
+});
+export type Track = z.infer<typeof TrackSchema>;
+export type MusicSource = Track['source'];
+
+const MusicSettings = z
+  .object({
+    showFab: z.boolean().default(false).catch(false),
+    showLyric: z.boolean().default(false).catch(false),
+    loop: z.enum(['list', 'one']).default('list').catch('list'),
+    source: z.enum(['qq', 'netease']).default('qq').catch('qq'),
+    // 角落按鈕的位置（父頁面座標）；null 表示用預設位置
+    fabPos: z.object({ x: z.number(), y: z.number() }).nullable().default(null).catch(null),
+    // 單筆壞掉只丟那一筆，不要整個收藏清空
+    favorites: z
+      .array(z.unknown())
+      .default([])
+      .catch([])
+      .transform(list =>
+        list.flatMap(item => {
+          const result = TrackSchema.safeParse(item);
+          return result.success ? [result.data] : [];
+        }),
+      ),
+  })
+  .prefault({});
+
+const Settings = z
+  .object({
+    showQrButton: z.boolean().default(false),
+    // ambient：背景環境音（可和其他聲音同時播放）；audio：一般媒體播放；pip：子母畫面影片
+    streamMode: z.enum(['ambient', 'audio', 'pip']).default(DEFAULT_MODE).catch(DEFAULT_MODE),
+    trigger: z.enum(['always', 'generation']).default('always').catch('always'),
+    // 生成結束後幾秒停止保活（秒）
+    idleStopDelay: z
+      .union([z.literal(10), z.literal(15), z.literal(20)])
+      .default(20)
+      .catch(20),
+    keepAliveEnabled: z.boolean().default(false),
+    notifyEnabled: z.boolean().default(false),
+    music: MusicSettings,
+  })
+  .prefault({});
+export type KeepaliveSettings = z.infer<typeof Settings>;
+
+function loadSettings(): KeepaliveSettings {
+  try {
+    const raw = getVariables({ type: 'script' }) ?? {};
+    // 舊版的「混音」開關併入背景環境音模式
+    if (raw.mixMode === true && raw.streamMode === 'audio') raw.streamMode = 'ambient';
+    return Settings.parse(raw);
+  } catch (e) {
+    console.warn('[保活] settings 解析失敗，使用默認值:', e);
+    return Settings.parse({});
+  }
+}
+
+export const settings = ref(loadSettings());
+watch(settings, val => replaceVariables(klona(val), { type: 'script' }), { deep: true });

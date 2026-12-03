@@ -5,129 +5,286 @@
       <div class="inline-drawer-icon fa-solid fa-circle-chevron-down down"></div>
     </div>
     <div class="inline-drawer-content">
-      <div class="keepalive-status-row">
-        <span class="keepalive-dot" :class="{ active: isActive, standby: isPlaying && !isActive }"></span>
-        <span>{{ !isPlaying ? '未啟動' : isActive ? '保活中' : '待命中（送出訊息後開始保活）' }}</span>
-      </div>
-      <p class="keepalive-hint">
-        <template v-if="settings.streamMode === 'pip'"
-          >📌 PiP 模式：不搶音樂。請先點小窗的 🖼 手動進入子母畫面再切出去，上滑不一定會自動進入</template
-        >
-        <template v-else-if="isAmbient"
-          >🍃 背景環境音模式：和音樂、遊戲同時播放，不暫停背景音樂、不佔控制中心</template
-        >
-        <template v-else>🎵 音頻模式：佔鎖屏媒體控制欄，會暫停背景音樂</template>
-      </p>
-      <p v-if="settings.streamMode === 'pip' && isIOS" class="keepalive-hint keepalive-warn">
-        ⚠️ iOS：子母畫面小窗開著時可保活，但鎖屏後小窗會暫停、生成可能中斷。需要關螢幕等待請改用 🎵 音頻模式
-      </p>
-      <div class="keepalive-btn-row">
-        <button class="menu_button keepalive-btn" @click="toggle">
-          {{ isDetectMode ? (isPlaying ? '⏹ 停用偵測' : '▶ 啟用偵測') : isPlaying ? '⏹ 停止保活' : '▶ 啟動保活' }}
-        </button>
-      </div>
-      <div class="keepalive-section">
-        <div style="margin-bottom: 8px">保活模式：</div>
-        <label class="keepalive-checkbox-label"
-          ><input v-model="settings.streamMode" type="radio" value="ambient" @change="onModeChange" /> 🍃
-          背景環境音模式（不搶音樂，可鎖屏）</label
-        >
-        <p v-if="isTauriTavern" class="keepalive-hint keepalive-sub-option">
-          TT 裡背景主要靠 TT 內建保護，這個模式不會暫停音樂，多測試看看
-        </p>
-        <p v-else-if="!audioSessionSupported" class="keepalive-hint keepalive-sub-option">
-          如果保活有問題，可以問作者
-        </p>
-        <label class="keepalive-checkbox-label"
-          ><input v-model="settings.streamMode" type="radio" value="audio" @change="onModeChange" /> 🎵
-          音頻模式（會暫停音樂、佔控制中心，可鎖屏）</label
-        >
-        <label class="keepalive-checkbox-label"
-          ><input v-model="settings.streamMode" type="radio" value="pip" @change="onModeChange" /> 📌 PiP
-          影片模式（不搶音樂，iOS 需保持亮屏）</label
-        >
-      </div>
-      <div class="keepalive-section">
-        <div style="margin-bottom: 8px">保活時機：</div>
-        <label class="keepalive-checkbox-label"
-          ><input v-model="settings.trigger" type="radio" value="always" @change="onModeChange" /> ⏺
-          常駐保活（啟動後一直保活）</label
-        >
-        <label class="keepalive-checkbox-label"
-          ><input
-            v-model="settings.trigger"
-            type="radio"
-            value="generation"
-            :disabled="settings.streamMode === 'pip'"
-            @change="onModeChange"
-          />
-          ⚡ 僅生成時保活（按送出後開始，生成結束後延遲停止）</label
-        >
-        <p v-if="settings.streamMode === 'pip'" class="keepalive-hint">PiP 模式不支援僅生成時保活，一律常駐</p>
-        <template v-else-if="settings.trigger === 'generation'">
-          <div class="keepalive-delay-row">
-            <span>生成結束後</span>
-            <label v-for="sec in IDLE_STOP_DELAY_OPTIONS" :key="sec" class="keepalive-checkbox-label"
-              ><input v-model="settings.idleStopDelay" type="radio" :value="sec" /> {{ sec }} 秒</label
-            >
-            <span>停止</span>
+      <!-- 不要把 flex 之類的 display 設在 .inline-drawer-content 上，會蓋掉酒館的收合 -->
+      <div class="ka">
+        <!-- 狀態 -->
+        <div class="ka-hero" :class="`is-${statusState}`">
+          <div class="ka-hero-main">
+            <span class="ka-dot"></span>
+            <div class="ka-hero-text">
+              <div class="ka-hero-title">{{ statusTitle }}</div>
+              <div class="ka-hero-sub">{{ statusSub }}</div>
+            </div>
           </div>
-          <p class="keepalive-hint">太短的話，生成後的變數更新或旁支生成可能在背景被凍結；遇到這種情況請調長</p>
-          <p v-if="!isAmbient" class="keepalive-hint keepalive-warn">
-            ⚠️ 每次送出都會暫停你正在聽的背景音樂，保活停止後系統不會自動恢復播放
-          </p>
-        </template>
-      </div>
-      <div class="keepalive-section">
-        <div style="margin-bottom: 8px">背景診斷：</div>
-        <p class="keepalive-hint" :class="{ 'keepalive-warn': !diag.reportOk }">
-          {{ diag.report || '還沒有紀錄。保活中切到背景超過 30 秒再回來，這裡會顯示背景期間心跳有沒有停' }}
-        </p>
-        <p class="keepalive-hint">本次啟動後，被打斷又自動恢復：{{ diag.recoveries }} 次</p>
-      </div>
-      <div class="keepalive-section">
-        <div class="keepalive-status-row">
-          <span
-            class="keepalive-dot"
-            :class="{ active: settings.notifyEnabled && notifyPermission === 'granted' }"
-          ></span>
-          <span>生成完畢通知：{{ settings.notifyEnabled ? notifyLabel : '已關閉' }}</span>
-        </div>
-        <label class="keepalive-checkbox-label"
-          ><input v-model="settings.notifyEnabled" type="checkbox" /> 啟用 PWA 推播通知</label
-        >
-        <p class="keepalive-hint">iOS 需加到主畫面以 PWA 模式開啟才能收到鎖屏通知</p>
-        <div class="keepalive-btn-row">
-          <button
-            class="menu_button keepalive-btn"
-            :disabled="!settings.notifyEnabled || notifyPermission === 'denied'"
-            @click="requestNotify"
-          >
-            {{
-              notifyPermission === 'granted'
-                ? '✅ 已授權'
-                : notifyPermission === 'denied'
-                  ? '🚫 已拒絕（請至系統設定開啟）'
-                  : '🔔 申請通知權限'
-            }}
+          <button class="menu_button ka-main-btn" :class="isPlaying ? 'is-stop' : 'is-start'" @click="toggle">
+            <i class="fa-solid" :class="isPlaying ? 'fa-stop' : 'fa-play'"></i>
+            <span>{{ mainButtonLabel }}</span>
           </button>
         </div>
-      </div>
-      <div class="keepalive-section">
-        <label class="keepalive-checkbox-label"
-          ><input v-model="settings.showQrButton" type="checkbox" /> 在 QR 顯示保活按鈕</label
-        >
-        <p class="keepalive-hint">啟用後，QR 欄會出現「▶ 啟動保活」/「⏹ 停止保活」按鈕，狀態與實際保活同步</p>
+
+        <!-- 模式 -->
+        <div class="ka-group">
+          <div class="ka-label">保活模式</div>
+          <div class="ka-tiles">
+            <label
+              v-for="m in MODES"
+              :key="m.value"
+              class="ka-pick ka-tile"
+              :class="{ selected: settings.streamMode === m.value }"
+            >
+              <input v-model="settings.streamMode" type="radio" :value="m.value" @change="onModeChange" />
+              <i class="fa-solid ka-tile-icon" :class="m.icon"></i>
+              <span class="ka-tile-name">{{ m.name }}</span>
+              <span class="ka-tile-tags">
+                <span v-for="t in m.tags" :key="t" class="ka-tag">{{ t }}</span>
+              </span>
+            </label>
+          </div>
+          <template v-if="settings.streamMode === 'ambient'">
+            <div class="ka-note">
+              <i class="fa-solid fa-circle-info"></i>
+              <span>和音樂、遊戲同時播放，不暫停背景音樂，也不佔控制中心</span>
+            </div>
+            <div v-if="isTauriTavern" class="ka-note">
+              <i class="fa-solid fa-circle-info"></i>
+              <span>TT 裡背景主要靠 TT 內建保護，這個模式不會暫停音樂，多測試看看</span>
+            </div>
+            <div v-else-if="!audioSessionSupported" class="ka-note">
+              <i class="fa-solid fa-circle-info"></i>
+              <span>如果保活有問題，可以問作者</span>
+            </div>
+          </template>
+          <div v-else-if="settings.streamMode === 'audio'" class="ka-note">
+            <i class="fa-solid fa-circle-info"></i>
+            <span>佔用鎖屏的媒體控制欄，會暫停正在聽的背景音樂</span>
+          </div>
+          <template v-else>
+            <div class="ka-note">
+              <i class="fa-solid fa-circle-info"></i>
+              <span
+                >不搶音樂，小窗會顯示「正在生成中」「生成好了」。啟動後請先點小窗的 🖼
+                手動進入子母畫面再切出去，上滑不一定會自動進入</span
+              >
+            </div>
+            <div v-if="isIOS" class="ka-note warn">
+              <i class="fa-solid fa-triangle-exclamation"></i>
+              <span>iOS 鎖屏後小窗會暫停、生成可能中斷。需要關螢幕等待，請改用音頻模式</span>
+            </div>
+          </template>
+        </div>
+
+        <!-- 時機 -->
+        <div class="ka-group">
+          <div class="ka-label">保活時機</div>
+          <div class="ka-seg">
+            <label class="ka-pick ka-seg-opt" :class="{ selected: !isDetectMode }">
+              <input v-model="settings.trigger" type="radio" value="always" @change="onModeChange" />
+              <i class="fa-solid fa-infinity"></i>
+              <span>常駐</span>
+            </label>
+            <label
+              class="ka-pick ka-seg-opt"
+              :class="{ selected: isDetectMode, disabled: settings.streamMode === 'pip' }"
+            >
+              <input
+                v-model="settings.trigger"
+                type="radio"
+                value="generation"
+                :disabled="settings.streamMode === 'pip'"
+                @change="onModeChange"
+              />
+              <i class="fa-solid fa-bolt"></i>
+              <span>僅生成時</span>
+            </label>
+          </div>
+          <div v-if="settings.streamMode === 'pip'" class="ka-note">
+            <i class="fa-solid fa-circle-info"></i>
+            <span>子母畫面模式不支援僅生成時保活，一律常駐</span>
+          </div>
+          <div v-else-if="!isDetectMode" class="ka-note">
+            <i class="fa-solid fa-circle-info"></i>
+            <span>啟動後一直保活，直到手動停止</span>
+          </div>
+          <template v-else>
+            <div class="ka-note">
+              <i class="fa-solid fa-circle-info"></i>
+              <span>按送出後開始，生成結束後延遲停止</span>
+            </div>
+            <div class="ka-delay">
+              <span>生成結束後</span>
+              <label
+                v-for="sec in IDLE_STOP_DELAY_OPTIONS"
+                :key="sec"
+                class="ka-pick ka-chip-opt"
+                :class="{ selected: settings.idleStopDelay === sec }"
+              >
+                <input v-model="settings.idleStopDelay" type="radio" :value="sec" />
+                {{ sec }} 秒
+              </label>
+              <span>停止</span>
+            </div>
+            <div class="ka-note">
+              <i class="fa-solid fa-circle-info"></i>
+              <span>太短的話，生成後的變數更新或旁支生成可能在背景被凍結；遇到這種情況請調長</span>
+            </div>
+            <div v-if="!isAmbient" class="ka-note warn">
+              <i class="fa-solid fa-triangle-exclamation"></i>
+              <span>每次送出都會暫停你正在聽的背景音樂，保活停止後系統不會自動恢復播放</span>
+            </div>
+          </template>
+        </div>
+
+        <!-- 聽歌 -->
+        <div class="ka-group">
+          <div class="ka-label">聽歌</div>
+          <div class="ka-music" :class="{ 'is-playing': music.playing && !music.loading }">
+            <div class="ka-music-now">
+              <div class="ka-music-cover">
+                <img v-if="currentTrack?.cover" :src="currentTrack.cover" alt="" referrerpolicy="no-referrer" />
+                <i v-else class="fa-solid fa-music"></i>
+              </div>
+              <div class="ka-music-text">
+                <div class="ka-music-title">{{ currentTrack?.title ?? '還沒有在放歌' }}</div>
+                <div class="ka-music-sub" :class="{ warn: !!music.error }">{{ musicSub }}</div>
+              </div>
+              <div v-if="currentTrack" class="ka-music-ctrl">
+                <button class="ka-icon-btn" title="上一首" @click="musicPrev">
+                  <i class="fa-solid fa-backward-step"></i>
+                </button>
+                <button class="ka-icon-btn ka-music-play" :title="music.playing ? '暫停' : '播放'" @click="musicToggle">
+                  <i
+                    class="fa-solid"
+                    :class="music.loading ? 'fa-hourglass-half' : music.playing ? 'fa-pause' : 'fa-play'"
+                  ></i>
+                </button>
+                <button class="ka-icon-btn" title="下一首" @click="musicNext">
+                  <i class="fa-solid fa-forward-step"></i>
+                </button>
+              </div>
+            </div>
+            <button class="menu_button ka-music-open" @click="music.windowOpen = true">
+              <i class="fa-solid fa-magnifying-glass"></i>
+              <span>打開點歌面板</span>
+            </button>
+          </div>
+          <div class="ka-list ka-music-options">
+            <div class="ka-list-item">
+              <label class="ka-switch-row">
+                <i class="fa-solid fa-circle-play ka-row-icon"></i>
+                <span class="ka-row-text">
+                  <span class="ka-row-title">畫面角落的聽歌按鈕</span>
+                  <span class="ka-row-desc">常駐一顆小按鈕，點了打開點歌面板；可以拖到想放的位置</span>
+                </span>
+                <input v-model="settings.music.showFab" type="checkbox" class="ka-switch" />
+              </label>
+            </div>
+            <div class="ka-list-item">
+              <label class="ka-switch-row">
+                <i class="fa-solid fa-align-left ka-row-icon"></i>
+                <span class="ka-row-text">
+                  <span class="ka-row-title">顯示歌詞</span>
+                  <span class="ka-row-desc">跟著歌走，顯示正在唱的那一句</span>
+                </span>
+                <input v-model="settings.music.showLyric" type="checkbox" class="ka-switch" />
+              </label>
+            </div>
+          </div>
+          <div class="ka-note">
+            <i class="fa-solid fa-circle-info"></i>
+            <span>放歌時頁面本身就不會被凍結；保活的靜音會先讓開，歌停了再接回來</span>
+          </div>
+        </div>
+
+        <!-- 通知與快捷 -->
+        <div class="ka-group">
+          <div class="ka-label">通知與快捷</div>
+          <div class="ka-list">
+            <div class="ka-list-item">
+              <label class="ka-switch-row">
+                <i class="fa-solid fa-bell ka-row-icon"></i>
+                <span class="ka-row-text">
+                  <span class="ka-row-title">生成完畢通知</span>
+                  <span class="ka-row-desc">切到背景或鎖屏時，回覆生成完會推播提醒</span>
+                </span>
+                <input v-model="settings.notifyEnabled" type="checkbox" class="ka-switch" />
+              </label>
+              <div v-if="settings.notifyEnabled" class="ka-row-foot">
+                <span class="ka-chip" :class="`is-${notifyChip}`">{{ notifyLabel }}</span>
+                <button v-if="notifyPermission !== 'denied'" class="menu_button ka-small-btn" @click="requestNotify">
+                  {{ notifyPermission === 'granted' ? '發送測試通知' : '申請通知權限' }}
+                </button>
+                <span v-else-if="NotificationAPI" class="ka-foot-text">請到系統設定開啟通知權限</span>
+              </div>
+              <div v-if="settings.notifyEnabled && isIOS" class="ka-note">
+                <i class="fa-solid fa-circle-info"></i>
+                <span>iOS 需加到主畫面、以 PWA 模式開啟才收得到鎖屏通知</span>
+              </div>
+            </div>
+            <div class="ka-list-item">
+              <label class="ka-switch-row">
+                <i class="fa-solid fa-hand-pointer ka-row-icon"></i>
+                <span class="ka-row-text">
+                  <span class="ka-row-title">QR 快捷按鈕</span>
+                  <span class="ka-row-desc">在 QR 欄放「▶ 啟動保活」／「⏹ 停止保活」，狀態與實際保活同步</span>
+                </span>
+                <input v-model="settings.showQrButton" type="checkbox" class="ka-switch" />
+              </label>
+            </div>
+          </div>
+        </div>
+
+        <!-- 診斷 -->
+        <div class="ka-group">
+          <div class="ka-label">背景診斷</div>
+          <div class="ka-diag" :class="`is-${diagState}`">
+            <i
+              class="fa-solid"
+              :class="{
+                'fa-stethoscope': diagState === 'empty',
+                'fa-heart-pulse': diagState === 'ok',
+                'fa-triangle-exclamation': diagState === 'bad',
+              }"
+            ></i>
+            <span>{{
+              diag.report || '還沒有紀錄。保活中切到背景超過 30 秒再回來，這裡會顯示背景期間心跳有沒有停'
+            }}</span>
+          </div>
+          <div class="ka-meta">
+            <i class="fa-solid fa-rotate-right"></i>
+            <span>本次啟動後被打斷又自動恢復</span>
+            <span class="ka-count">{{ diag.recoveries }}</span>
+            <span>次</span>
+          </div>
+        </div>
+
+        <div class="ka-footer">保活 {{ KEEPALIVE_VERSION }}</div>
       </div>
     </div>
+    <Teleport :to="parentBody">
+      <MusicFab v-if="settings.music.showFab" />
+      <MusicWindow v-if="music.windowOpen" />
+    </Teleport>
   </div>
 </template>
 
 <script setup lang="ts">
-import { klona } from 'klona';
 import { computed, onUnmounted, ref, watch } from 'vue';
+import { audioSessionSupported, createSilentWavUrl, restoreAudioSession, setAmbientAudioSession } from './audio-util';
+import MusicFab from './music/MusicFab.vue';
+import MusicWindow from './music/MusicWindow.vue';
+import {
+  currentLyric,
+  currentTrack,
+  disposePlayer,
+  music,
+  next as musicNext,
+  prev as musicPrev,
+  togglePlay as musicToggle,
+} from './music/player';
+import { createPipStatusSource, type PipStatus, type PipStatusSource } from './pip-status';
+import { settings } from './settings';
 
-const KEEPALIVE_VERSION = 'v4';
+const KEEPALIVE_VERSION = 'v6';
 console.info(`[保活] 腳本已加載 ${KEEPALIVE_VERSION}`);
 
 // 本機產生的靜音音檔載入失敗時才用這個遠端檔
@@ -152,37 +309,10 @@ const TRIGGER_SELECTOR = '#send_but, #option_regenerate, #option_continue, #mes_
 
 // 背景環境音模式靠 navigator.audioSession（WebKit，iOS 16.4+）把音訊類別設成 ambient；
 // 偵測不到時照樣能選，只是改不了音訊類別，實際效果等同音頻模式
-const audioSessionSupported = 'audioSession' in window.parent.navigator || 'audioSession' in navigator;
 console.info(`[保活] audioSession ${audioSessionSupported ? '可用' : '偵測不到'}`);
-const DEFAULT_MODE = 'ambient';
 
-const Settings = z
-  .object({
-    showQrButton: z.boolean().default(false),
-    // ambient：背景環境音（可和其他聲音同時播放）；audio：一般媒體播放；pip：子母畫面影片
-    streamMode: z.enum(['ambient', 'audio', 'pip']).default(DEFAULT_MODE).catch(DEFAULT_MODE),
-    trigger: z.enum(['always', 'generation']).default('always').catch('always'),
-    // 生成結束後幾秒停止保活（秒）
-    idleStopDelay: z
-      .union([z.literal(10), z.literal(15), z.literal(20)])
-      .default(20)
-      .catch(20),
-    keepAliveEnabled: z.boolean().default(false),
-    notifyEnabled: z.boolean().default(false),
-  })
-  .prefault({});
-let initialSettings: z.infer<typeof Settings>;
-try {
-  const raw = getVariables({ type: 'script' }) ?? {};
-  // 舊版的「混音」開關併入背景環境音模式
-  if (raw.mixMode === true && raw.streamMode === 'audio') raw.streamMode = 'ambient';
-  initialSettings = Settings.parse(raw);
-} catch (e) {
-  console.warn('[保活] settings 解析失敗，使用默認值:', e);
-  initialSettings = Settings.parse({});
-}
-const settings = ref(initialSettings);
-watch(settings, val => replaceVariables(klona(val), { type: 'script' }), { deep: true });
+// 點歌面板與角落按鈕要放在酒館主頁上，不是腳本的 iframe 裡
+const parentBody = window.parent.document.body;
 
 // isPlaying：使用者已啟動（常駐模式下即保活中，偵測模式下可能只是待命）
 // isActive：媒體與心跳真正在跑
@@ -191,6 +321,25 @@ const isActive = ref(false);
 // PiP 每次都要手動進子母畫面，不適合跟著生成開關，只有兩種音訊模式能用偵測
 const isDetectMode = computed(() => settings.value.trigger === 'generation' && settings.value.streamMode !== 'pip');
 const isAmbient = computed(() => settings.value.streamMode === 'ambient');
+
+// ---------- 介面顯示 ----------
+const MODES = [
+  { value: 'ambient', icon: 'fa-leaf', name: '環境音', tags: ['不搶音樂', '可鎖屏'] },
+  { value: 'audio', icon: 'fa-music', name: '音頻', tags: ['暫停音樂', '可鎖屏'] },
+  { value: 'pip', icon: 'fa-clone', name: '子母畫面', tags: ['不搶音樂', 'iOS 需亮屏'] },
+] as const;
+const MODE_NAMES = { ambient: '背景環境音', audio: '音頻', pip: '子母畫面' } as const;
+const statusState = computed(() => (!isPlaying.value ? 'off' : isActive.value ? 'active' : 'standby'));
+const statusTitle = computed(() => ({ off: '未啟動', active: '保活中', standby: '待命中' })[statusState.value]);
+const statusSub = computed(() => {
+  const mode = MODE_NAMES[settings.value.streamMode];
+  if (statusState.value === 'standby') return `送出訊息後自動開始 · ${mode}`;
+  return `${mode} · ${isDetectMode.value ? '僅生成時' : '常駐'}`;
+});
+const mainButtonLabel = computed(() => {
+  if (isDetectMode.value) return isPlaying.value ? '停用偵測' : '啟用偵測';
+  return isPlaying.value ? '停止保活' : '啟動保活';
+});
 
 // iPadOS 桌面模式的 UA 是 Macintosh，用觸控點數區分
 const isIOS = (() => {
@@ -218,12 +367,17 @@ const S = {
   broadcastChannel: null as BroadcastChannel | null,
   broadcastTimer: null as ReturnType<typeof setInterval> | null,
   pipVideoEl: null as HTMLVideoElement | null,
+  // 子母畫面裡畫生成狀態的畫布畫面；環境不支援時是 null，改放預錄影片
+  pipStatusSource: null as PipStatusSource | null,
+  // 正在回覆的角色，寫在小窗的第二行
+  genCharName: '',
+  // 這次主生成的類型，與開始時最後一樓的樣子（結束時比對有沒有新回覆）
+  genType: '',
+  genSnapshot: '',
   idleTimer: null as ReturnType<typeof setTimeout> | null,
   // 酒館助手 generate/generateRaw 的進行中生成：id → 開始時間
   helperGenerations: new Map<string, number>(),
   silentBlobUrl: null as string | null,
-  // 已改過 navigator.audioSession.type，停止時要還原
-  audioSessionTouched: false,
   // 播放被拒（缺使用者手勢），已掛上點一下就恢復的監聽
   gestureArmed: false,
 };
@@ -238,6 +392,7 @@ const diag = ref({
   report: '',
   reportOk: true,
 });
+const diagState = computed(() => (!diag.value.report ? 'empty' : diag.value.reportOk ? 'ok' : 'bad'));
 
 // 控制中心／鎖屏「正在播放」顯示的名稱。
 // 要用播放元素所在視窗自己的 MediaMetadata，跨 iframe 混用建構子會拋錯
@@ -287,7 +442,24 @@ function startPipVideo() {
     `;
 
     const video = dialog.querySelector('video')!;
-    video.src = SILENT_VIDEO_URL;
+    // 能畫生成狀態就用畫布畫面，建不起來才用預錄影片
+    const statusSource = createPipStatusSource(window.parent);
+    if (statusSource) {
+      S.pipStatusSource = statusSource;
+      video.srcObject = statusSource.stream;
+      paintPipStatus();
+    } else {
+      video.src = SILENT_VIDEO_URL;
+    }
+    // 這個環境不收畫布畫面進子母畫面時，改回預錄影片
+    const useFileVideo = () => {
+      S.pipStatusSource?.dispose();
+      S.pipStatusSource = null;
+      video.srcObject = null;
+      video.muted = true;
+      video.src = SILENT_VIDEO_URL;
+      video.addEventListener('canplay', () => void video.play().catch(() => {}), { once: true });
+    };
 
     // 所有 click handler 都綁在父頁面 DOM 元素上，確保 user activation 有效
     dialog.querySelector('.pip-close')!.addEventListener('click', () => stop());
@@ -302,7 +474,7 @@ function startPipVideo() {
     const showAudioFallbackHint = () => {
       cta.querySelector<HTMLElement>('.pip-cta-icon')!.textContent = '🎵';
       cta.querySelector('.pip-cta-title')!.textContent = '子母畫面無法開啟';
-      cta.querySelector('.pip-cta-sub')!.textContent = '下拉控制中心，有「酒館」在播放就代表保活已生效';
+      cta.querySelector('.pip-cta-sub')!.textContent = '影片照樣在播放，切到背景一樣保活；回來後可看「背景診斷」';
     };
     const markUnsupported = (reason: string) => {
       unsupported = true;
@@ -336,10 +508,12 @@ function startPipVideo() {
           else wv.webkitSetPresentationMode('inline');
           return;
         }
-        // iOS 要求非 muted 才能進入 PiP
+        // iOS 要求非 muted 才能進入 PiP。聲音一打開，iOS 就把酒館當成在放音樂、停掉別的 App 的歌、佔走控制中心，
+        // 所以先把音訊類別設成環境音（同環境音模式），也不設鎖屏的媒體資訊。放歌時音訊類別歸聽歌，不動
+        if (!music.playing) setAmbientAudioSession();
+        S.pipStatusSource?.resumeAudio();
         video.muted = false;
         video.volume = 0.001;
-        setMediaSessionTitle(window.parent);
         if (video.paused) void video.play().catch(() => {});
         if (typeof video.requestPictureInPicture === 'function') {
           try {
@@ -362,7 +536,13 @@ function startPipVideo() {
           `[保活] PiP 切換失敗: ${e} | standalone=${info.standalone} pipEnabled=${info.pictureInPictureEnabled} ` +
             `webkitPiP=${info.webkitPiP} readyState=${info.readyState} hasAudio=${info.hasAudio} err=${info.mediaError}`,
         );
-        if ((e as DOMException)?.name !== 'NotSupportedError') {
+        if ((e as DOMException)?.name === 'NotSupportedError' && S.pipStatusSource) {
+          // 手勢已經用掉了，換成預錄影片後要使用者再點一次
+          useFileVideo();
+          toastr.info('這裡的子母畫面顯示不了生成狀態，已改回一般保活影片，請再點一次 🖼', '📌 PiP 保活', {
+            timeOut: 8000,
+          });
+        } else if ((e as DOMException)?.name !== 'NotSupportedError') {
           toastr.warning('子母畫面開啟失敗，請再點一次');
         } else if (info.readyState === 0 || info.mediaError) {
           toastr.warning('保活影片載入失敗，請檢查網路後重新啟動保活');
@@ -371,9 +551,11 @@ function startPipVideo() {
           audioFallback = true;
           showAudioFallbackHint();
           syncPill();
-          toastr.info('子母畫面無法開啟，請下拉控制中心，看到「酒館」正在播放就代表保活已生效', '📌 PiP 保活', {
-            timeOut: 8000,
-          });
+          toastr.info(
+            '子母畫面無法開啟，但影片照樣在播放，切到背景一樣保活；回來後可看「背景診斷」確認',
+            '📌 PiP 保活',
+            { timeOut: 8000 },
+          );
         } else {
           markUnsupported('請改用 🎵 音頻模式，或用 Safari 開啟');
           toastr.warning('此環境不支援子母畫面，請改用 🎵 音頻模式');
@@ -389,10 +571,6 @@ function startPipVideo() {
     video.addEventListener('enterpictureinpicture', syncCta);
     video.addEventListener('leavepictureinpicture', syncCta);
     video.addEventListener('webkitpresentationmodechanged', syncCta);
-    cta.querySelector<HTMLElement>('.pip-cta-icon')!.animate(
-      [{ transform: 'scale(1)' }, { transform: 'scale(1.2)' }, { transform: 'scale(1)' }],
-      { duration: 1200, iterations: Infinity },
-    );
 
     // ---- 縮小成角落小頁籤 ----
     // 關鍵：收起時仍保留 <video> 在 DOM 且維持可見（只是縮到頁籤大小），
@@ -472,6 +650,8 @@ function startPipVideo() {
     S.pipVideoEl = video;
   } catch (e) {
     console.warn('[保活] PiP 影片建立失敗:', e);
+    S.pipStatusSource?.dispose();
+    S.pipStatusSource = null;
   }
 }
 function stopPipVideo() {
@@ -480,7 +660,9 @@ function stopPipVideo() {
   const pDoc = window.parent.document;
   if (pDoc.pictureInPictureElement === S.pipVideoEl) pDoc.exitPictureInPicture().catch(() => {});
   S.pipVideoEl.pause();
-  if ('mediaSession' in window.parent.navigator) window.parent.navigator.mediaSession.metadata = null;
+  S.pipVideoEl.srcObject = null;
+  S.pipStatusSource?.dispose();
+  S.pipStatusSource = null;
   S.pipVideoEl.removeAttribute('src');
   S.pipVideoEl.load();
   const parentJQ = (window.parent as any).jQuery || $;
@@ -542,31 +724,11 @@ function suspendSilentOscillator() {
 }
 
 // ---------- 音訊類別（背景環境音） ----------
-// navigator.audioSession 是 WebKit 的 Audio Session API；ambient 會和其他 App 的聲音同時播放，
-// 不暫停音樂、不佔控制中心。iframe 與酒館主頁各有一個 navigator，兩邊都設
-function setAudioSessionType(type: string) {
-  for (const win of [window, window.parent]) {
-    try {
-      const session = (win.navigator as any).audioSession;
-      if (session && session.type !== type) session.type = type;
-    } catch (e) {
-      console.warn('[保活] 設定音訊類別失敗:', e);
-    }
-  }
-}
+// 實作在 audio-util.ts，聽歌放歌前也要用到。
+// 子母畫面也用 ambient：小窗的影片要開聲音才進得了子母畫面，不用 ambient 會停掉別的 App 的歌
 function applyAudioSession() {
-  if (!audioSessionSupported) return;
-  if (isAmbient.value) {
-    setAudioSessionType('ambient');
-    S.audioSessionTouched = true;
-  } else {
-    restoreAudioSession();
-  }
-}
-function restoreAudioSession() {
-  if (!S.audioSessionTouched) return;
-  setAudioSessionType('auto');
-  S.audioSessionTouched = false;
+  if (isAmbient.value || settings.value.streamMode === 'pip') setAmbientAudioSession();
+  else restoreAudioSession();
 }
 
 // ---------- 缺手勢時點一下恢復 ----------
@@ -593,38 +755,16 @@ function disarmGestureResume() {
 }
 
 // ---------- 靜音 <audio> + Media Session ----------
-// 在本機產生 10 秒 8kHz 8-bit 單聲道的全靜音 WAV（約 80 KB），不必從網路下載
-function createSilentWavUrl(seconds = 10, sampleRate = 8000) {
-  const n = seconds * sampleRate;
-  const buf = new ArrayBuffer(44 + n);
-  const v = new DataView(buf);
-  const str = (offset: number, s: string) => {
-    for (let i = 0; i < s.length; i++) v.setUint8(offset + i, s.charCodeAt(i));
-  };
-  str(0, 'RIFF');
-  v.setUint32(4, 36 + n, true);
-  str(8, 'WAVE');
-  str(12, 'fmt ');
-  v.setUint32(16, 16, true);
-  v.setUint16(20, 1, true); // PCM
-  v.setUint16(22, 1, true); // 單聲道
-  v.setUint32(24, sampleRate, true);
-  v.setUint32(28, sampleRate, true); // byte rate
-  v.setUint16(32, 1, true); // block align
-  v.setUint16(34, 8, true); // 8-bit
-  str(36, 'data');
-  v.setUint32(40, n, true);
-  new Uint8Array(buf, 44).fill(128); // 8-bit PCM 的靜音是 128
-  return URL.createObjectURL(new Blob([buf], { type: 'audio/wav' }));
-}
+// 靜音音檔在本機產生（audio-util.ts 的 createSilentWavUrl，10 秒約 80 KB），不必從網路下載。
+// 聽歌有載入歌時，鎖屏資訊和控制鍵歸聽歌，保活不去動
 function setupMediaSession() {
-  if (!('mediaSession' in navigator)) return;
+  if (!('mediaSession' in navigator) || music.loaded) return;
   setMediaSessionTitle(window);
   navigator.mediaSession.setActionHandler('play', () => S.silentAudioEl?.play().catch(() => {}));
   navigator.mediaSession.setActionHandler('pause', () => S.silentAudioEl?.play().catch(() => {}));
 }
 function clearMediaSession() {
-  if (!('mediaSession' in navigator)) return;
+  if (!('mediaSession' in navigator) || music.loaded) return;
   navigator.mediaSession.metadata = null;
   navigator.mediaSession.setActionHandler('play', null);
   navigator.mediaSession.setActionHandler('pause', null);
@@ -649,9 +789,9 @@ function createSilentAudio() {
     el.addEventListener('ended', () => {
       if (el === S.silentAudioEl && isActive.value) startSilentAudio();
     });
-    // 保活中卻被暫停＝被系統或其他 App 打斷（來電、Siri、獨佔音訊的 App）
+    // 保活中卻被暫停＝被系統或其他 App 打斷（來電、Siri、獨佔音訊的 App）；放歌時是保活自己讓開的，不算
     el.addEventListener('pause', () => {
-      if (el !== S.silentAudioEl || !isActive.value) return;
+      if (el !== S.silentAudioEl || !isActive.value || music.playing) return;
       diag.value.recoveries++;
       console.info(`[保活] 音頻被打斷，自動恢復（第 ${diag.value.recoveries} 次）`);
       setTimeout(() => {
@@ -665,6 +805,8 @@ function createSilentAudio() {
 }
 // 同一個 <audio> 在手勢內播過一次後，iOS 之後通常允許它不經手勢再播，所以偵測模式閒置時只暫停、不銷毀
 function startSilentAudio() {
+  // iOS 同一頁通常只讓一個聲音在放，這時候搶回來會把歌擠掉
+  if (music.playing) return;
   createSilentAudio();
   applyAudioSession();
   S.silentAudioEl
@@ -699,7 +841,12 @@ function stopSilentAudio() {
 function resumeIfNeeded() {
   if (!isActive.value) return;
   const mode = settings.value.streamMode;
-  // 起播前先定好音訊類別；PiP 模式則還原
+  // 放歌時歌本身就讓頁面在背景活著；保活的聲音先讓開，音訊類別也交給聽歌
+  if (music.playing) {
+    if (mode === 'pip' && !S.pipVideoEl) startPipVideo();
+    return;
+  }
+  // 起播前先定好音訊類別
   applyAudioSession();
   if (mode === 'pip') {
     if (S.pipVideoEl?.paused) S.pipVideoEl.play().catch(() => {});
@@ -987,6 +1134,27 @@ function toggle() {
   else start();
 }
 
+// ---------- 聽歌 ----------
+// 開始放歌：保活的靜音音檔讓開（pause 監聽看到 music.playing 不會當成被打斷）；
+// 歌停了：保活中就把自己的聲音接回來，音訊類別也照保活模式設回去
+watch(
+  () => music.playing,
+  playing => {
+    if (playing) {
+      S.silentAudioEl?.pause();
+      return;
+    }
+    if (isActive.value) resumeIfNeeded();
+  },
+);
+const musicSub = computed(() => {
+  if (!currentTrack.value) return '在點歌面板搜一首歌開始';
+  if (music.error) return music.error;
+  if (music.loading) return '載入中…';
+  if (settings.value.music.showLyric && music.playing && currentLyric.value) return currentLyric.value;
+  return currentTrack.value.artist;
+});
+
 const startListener = eventOn(getButtonEvent(QR_BUTTON_NAME), () => start());
 const stopListener = eventOn(getButtonEvent(QR_BUTTON_NAME_STOP), () => stop());
 
@@ -998,6 +1166,12 @@ const notifyLabel = computed(() => {
   if (notifyPermission.value === 'granted') return '已開啟';
   if (notifyPermission.value === 'denied') return '已拒絕';
   return '未授權';
+});
+const notifyChip = computed(() => {
+  if (!NotificationAPI) return 'off';
+  if (notifyPermission.value === 'granted') return 'ok';
+  if (notifyPermission.value === 'denied') return 'bad';
+  return 'pending';
 });
 // 取得可用的 ServiceWorkerRegistration（移動端 Android Chrome / iOS PWA 只能透過它發通知）
 async function getSwRegistration(): Promise<ServiceWorkerRegistration | null> {
@@ -1071,16 +1245,59 @@ function sendNotification() {
   const charName = getCurrentCharacterName() ?? 'TA';
   void showNotification(`${charName} 回應你了`, { body: '我們的故事還在延續...', icon: '/favicon.ico' });
 }
+// ---------- 子母畫面上的生成狀態 ----------
+// 只看酒館自己的主回覆，不看 quiet 與酒館助手的旁支生成，免得回覆好了又跳回生成中
+const pipStatus = ref<PipStatus>('idle');
+function pipStatusSub(status: PipStatus) {
+  if (status === 'generating') return S.genCharName ? `${S.genCharName} 正在回覆` : '正在回覆';
+  if (status === 'done' || status === 'failed') return '回酒館看看';
+  return '酒館保活中';
+}
+function paintPipStatus() {
+  S.pipStatusSource?.setStatus(pipStatus.value, pipStatusSub(pipStatus.value));
+}
+watch(pipStatus, paintPipStatus);
+// 回到酒館畫面就看得到結果了，小窗改回待命
+function onVisibilityPipStatus() {
+  if (document.visibilityState === 'visible' && (pipStatus.value === 'done' || pipStatus.value === 'failed')) {
+    pipStatus.value = 'idle';
+  }
+}
+document.addEventListener('visibilitychange', onVisibilityPipStatus);
+// 出錯時酒館照樣發結束事件，所以比對最後一樓：多了角色回覆、或回覆內容變了（重骰、繼續）才算生成好了。
+// 結束事件發出時回覆已經寫進聊天：非串流先 saveReply 才解鎖，串流邊收邊寫
+function lastMessageSnapshot() {
+  const chat = SillyTavern.chat;
+  const last = chat[chat.length - 1];
+  return `${chat.length}|${last?.swipe_id ?? ''}|${last?.mes ?? ''}`;
+}
+function hasNewReply() {
+  const chat = SillyTavern.chat;
+  const last = chat[chat.length - 1];
+  if (!last || last.is_user || ['', '...'].includes(last.mes.trim())) return false;
+  return lastMessageSnapshot() !== S.genSnapshot;
+}
+
 const genListener = eventOn(tavern_events.GENERATION_ENDED, () => {
   sendNotification();
   scheduleIdleStop();
+  if (pipStatus.value !== 'generating') return;
+  // 代筆的結果寫在輸入框，不在聊天裡
+  pipStatus.value = S.genType === 'impersonate' || hasNewReply() ? 'done' : 'failed';
 });
-const genStartListener = eventOn(tavern_events.GENERATION_STARTED, (_type, _option, dryRun) => {
-  if (!dryRun) onGenerationStart();
+const genStartListener = eventOn(tavern_events.GENERATION_STARTED, (type, _option, dryRun) => {
+  if (dryRun) return;
+  onGenerationStart();
+  if (type === 'quiet') return;
+  S.genType = type;
+  S.genSnapshot = lastMessageSnapshot();
+  S.genCharName = getCurrentCharacterName() ?? '';
+  pipStatus.value = 'generating';
 });
-// 酒館助手停止生成時會帶上生成 id，按酒館停止鈕則沒有參數
+// 酒館助手停止生成時會帶上生成 id，按酒館停止鈕則沒有參數（人就在酒館畫面上，小窗直接回待命）
 const genStopListener = eventOn(tavern_events.GENERATION_STOPPED, (id?: unknown) => {
   if (typeof id === 'string') S.helperGenerations.delete(id);
+  else pipStatus.value = 'idle';
   scheduleIdleStop();
 });
 const helperStartListener = eventOn(iframe_events.GENERATION_STARTED, id => {
@@ -1096,7 +1313,9 @@ if (settings.value.keepAliveEnabled) start();
 
 onUnmounted(() => {
   stop();
+  disposePlayer();
   document.removeEventListener('visibilitychange', onVisibilityDiag);
+  document.removeEventListener('visibilitychange', onVisibilityPipStatus);
   if (S.silentBlobUrl) URL.revokeObjectURL(S.silentBlobUrl);
   genListener.stop();
   genStartListener.stop();
@@ -1109,70 +1328,543 @@ onUnmounted(() => {
 </script>
 
 <style scoped>
-.keepalive-section {
-  margin-top: 12px;
-  border-top: 1px solid var(--SmartThemeBorderColor);
-  padding-top: 10px;
-}
-.keepalive-btn-row {
+/* 顏色都跟著酒館主題走；半透明灰在深色、淺色主題上都看得見 */
+.ka {
+  --ka-green: #4caf50;
+  --ka-amber: #e8a33d;
+  --ka-red: #e05252;
+  --ka-accent: var(--SmartThemeQuoteColor, #e18a24);
+  --ka-surface: rgba(127, 127, 127, 0.08);
+  --ka-surface-2: rgba(127, 127, 127, 0.16);
+  --ka-line: rgba(127, 127, 127, 0.24);
+  --ka-radius: 10px;
   display: flex;
-  margin-bottom: 6px;
+  flex-direction: column;
+  gap: 16px;
+  padding: 6px 0 4px;
+  line-height: 1.45;
 }
-.keepalive-btn {
-  white-space: nowrap;
-  writing-mode: horizontal-tb;
-  width: auto;
-}
-.keepalive-status-row {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  margin-bottom: 6px;
-}
-.keepalive-dot {
-  width: 10px;
-  height: 10px;
-  border-radius: 50%;
-  background-color: var(--SmartThemeBorderColor);
-  flex-shrink: 0;
-  transition: background-color 0.3s;
-}
-.keepalive-dot.active {
-  background-color: #4caf50;
-  box-shadow: 0 0 6px #4caf50;
-}
-.keepalive-delay-row {
+
+/* ---------- 狀態卡 ---------- */
+.ka-hero {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 4px 12px;
-  margin: 4px 0 6px;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 14px;
+  border: 1px solid var(--ka-line);
+  border-radius: 12px;
+  background: var(--ka-surface);
+  transition:
+    background-color 0.3s,
+    border-color 0.3s;
 }
-.keepalive-delay-row .keepalive-checkbox-label {
-  margin-bottom: 0;
+.ka-hero.is-active {
+  border-color: rgba(76, 175, 80, 0.5);
+  background: rgba(76, 175, 80, 0.12);
 }
-.keepalive-dot.standby {
-  background-color: #e8a33d;
+.ka-hero.is-standby {
+  border-color: rgba(232, 163, 61, 0.5);
+  background: rgba(232, 163, 61, 0.1);
 }
-.keepalive-hint {
-  font-size: 12px;
+.ka-hero-main {
+  display: flex;
+  flex: 1 1 160px;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+}
+.ka-dot {
+  position: relative;
+  flex-shrink: 0;
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  background: rgba(127, 127, 127, 0.6);
+}
+.is-active .ka-dot {
+  background: var(--ka-green);
+}
+.is-standby .ka-dot {
+  background: var(--ka-amber);
+}
+.ka-hero-text {
+  min-width: 0;
+}
+.ka-hero-title {
+  font-size: 1.2em;
+  font-weight: 700;
+  line-height: 1.3;
+}
+.ka-hero-sub {
+  margin-top: 2px;
+  font-size: 0.85em;
   color: var(--SmartThemeEmColor);
-  font-style: italic;
-  margin: 0 0 10px 0;
 }
-.keepalive-sub-option {
-  margin-left: 22px;
+.menu_button.ka-main-btn {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  width: auto;
+  margin: 0;
+  padding: 8px 18px;
+  border-radius: 999px;
+  font-weight: 600;
+  white-space: nowrap;
+  writing-mode: horizontal-tb;
 }
-.keepalive-warn {
-  color: #e8a33d;
-  font-style: normal;
+.menu_button.ka-main-btn.is-start {
+  border-color: rgba(76, 175, 80, 0.7);
+  background: rgba(76, 175, 80, 0.22);
 }
-.keepalive-checkbox-label {
+.menu_button.ka-main-btn.is-stop {
+  border-color: rgba(224, 82, 82, 0.6);
+  background: rgba(224, 82, 82, 0.16);
+}
+
+/* ---------- 區塊 ---------- */
+.ka-label {
+  margin-bottom: 8px;
+  font-size: 0.8em;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  color: var(--SmartThemeEmColor);
+}
+.ka-note {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  margin-top: 8px;
+  font-size: 0.85em;
+  color: var(--SmartThemeEmColor);
+}
+.ka-note > i {
+  flex-shrink: 0;
+  margin-top: 0.3em;
+  font-size: 0.9em;
+  opacity: 0.8;
+}
+.ka-note.warn {
+  color: var(--ka-amber);
+}
+.ka-note.warn > i {
+  opacity: 1;
+}
+
+/* ---------- 可點選項（隱藏原生 radio，保留鍵盤操作） ---------- */
+.ka-pick {
+  position: relative;
+  cursor: pointer;
+  user-select: none;
+  transition:
+    background-color 0.2s,
+    border-color 0.2s,
+    color 0.2s;
+}
+.ka-pick > input {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: 0;
+  opacity: 0;
+  pointer-events: none;
+}
+.ka-pick:has(> input:focus-visible) {
+  outline: 2px solid var(--ka-accent);
+  outline-offset: 2px;
+}
+.ka-pick.selected {
+  border-color: var(--ka-accent);
+  background: rgba(127, 127, 127, 0.16);
+  background: color-mix(in srgb, var(--ka-accent) 14%, transparent);
+}
+.ka-pick.disabled {
+  cursor: not-allowed;
+  opacity: 0.4;
+}
+
+.ka-tiles {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+.ka-tile {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  padding: 12px 6px 10px;
+  border: 1px solid var(--ka-line);
+  border-radius: var(--ka-radius);
+  background: var(--ka-surface);
+  text-align: center;
+}
+.ka-tile:not(.selected):hover {
+  background: var(--ka-surface-2);
+}
+.ka-tile-icon {
+  margin-bottom: 2px;
+  font-size: 1.35em;
+  opacity: 0.75;
+}
+.ka-tile.selected .ka-tile-icon {
+  color: var(--ka-accent);
+  opacity: 1;
+}
+.ka-tile-name {
+  font-weight: 600;
+}
+.ka-tile-tags {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 3px;
+}
+.ka-tag {
+  padding: 0 6px;
+  border-radius: 999px;
+  background: var(--ka-surface-2);
+  font-size: 0.72em;
+  line-height: 1.7;
+  color: var(--SmartThemeEmColor);
+  white-space: nowrap;
+}
+
+.ka-seg {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 4px;
+  padding: 4px;
+  border: 1px solid var(--ka-line);
+  border-radius: var(--ka-radius);
+  background: var(--ka-surface);
+}
+.ka-seg-opt {
   display: flex;
   align-items: center;
+  justify-content: center;
   gap: 8px;
+  padding: 7px 8px;
+  border: 1px solid transparent;
+  border-radius: 7px;
+}
+.ka-seg-opt:not(.selected):not(.disabled):hover {
+  background: var(--ka-surface-2);
+}
+.ka-seg-opt > i {
+  opacity: 0.75;
+}
+.ka-seg-opt.selected > i {
+  color: var(--ka-accent);
+  opacity: 1;
+}
+
+.ka-delay {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 8px;
+  margin-top: 10px;
+  font-size: 0.9em;
+}
+.ka-chip-opt {
+  padding: 3px 12px;
+  border: 1px solid var(--ka-line);
+  border-radius: 999px;
+  background: var(--ka-surface);
+}
+
+/* ---------- 開關列表 ---------- */
+.ka-list {
+  border: 1px solid var(--ka-line);
+  border-radius: var(--ka-radius);
+  background: var(--ka-surface);
+}
+.ka-list-item {
+  padding: 12px;
+}
+.ka-list-item + .ka-list-item {
+  border-top: 1px solid var(--ka-line);
+}
+.ka-switch-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
   cursor: pointer;
-  margin-bottom: 6px;
   user-select: none;
+}
+.ka-row-icon {
+  flex-shrink: 0;
+  width: 1.2em;
+  text-align: center;
+  opacity: 0.75;
+}
+.ka-row-text {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+}
+.ka-row-title {
+  font-weight: 600;
+}
+.ka-row-desc {
+  font-size: 0.82em;
+  color: var(--SmartThemeEmColor);
+}
+.ka-row-foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 10px;
+  padding-left: calc(1.2em + 12px);
+}
+.ka-list-item > .ka-note {
+  padding-left: calc(1.2em + 12px);
+}
+.ka-foot-text {
+  font-size: 0.82em;
+  color: var(--SmartThemeEmColor);
+}
+.menu_button.ka-small-btn {
+  width: auto;
+  margin: 0;
+  padding: 3px 12px;
+  border-radius: 999px;
+  font-size: 0.85em;
+  white-space: nowrap;
+  writing-mode: horizontal-tb;
+}
+.ka-chip {
+  padding: 1px 10px;
+  border: 1px solid var(--ka-line);
+  border-radius: 999px;
+  font-size: 0.8em;
+  color: var(--SmartThemeEmColor);
+}
+.ka-chip.is-ok {
+  border-color: rgba(76, 175, 80, 0.6);
+  color: var(--ka-green);
+}
+.ka-chip.is-pending {
+  border-color: rgba(232, 163, 61, 0.6);
+  color: var(--ka-amber);
+}
+.ka-chip.is-bad {
+  border-color: rgba(224, 82, 82, 0.6);
+  color: var(--ka-red);
+}
+
+/* 酒館把所有 checkbox 畫成方框打勾，這裡整個蓋掉改成開關 */
+input[type='checkbox'].ka-switch {
+  -webkit-appearance: none;
+  appearance: none;
+  position: relative;
+  display: inline-block;
+  flex-shrink: 0;
+  box-sizing: border-box;
+  width: 40px;
+  height: 22px;
+  margin: 0;
+  overflow: visible;
+  border: 1px solid var(--ka-line);
+  border-radius: 999px;
+  outline: none;
+  background: var(--ka-surface-2);
+  box-shadow: none;
+  filter: none;
+  transform: none;
+  cursor: pointer;
+  transition:
+    background-color 0.2s,
+    border-color 0.2s;
+}
+input[type='checkbox'].ka-switch::before {
+  content: '';
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: var(--SmartThemeBodyColor);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.35);
+  clip-path: none;
+  transform: none;
+  transition: transform 0.2s;
+}
+input[type='checkbox'].ka-switch:checked {
+  border-color: var(--ka-accent);
+  background: var(--ka-accent);
+}
+input[type='checkbox'].ka-switch:checked::before {
+  background: #fff;
+  transform: translateX(18px);
+}
+input[type='checkbox'].ka-switch:focus-visible {
+  outline: 2px solid var(--ka-accent);
+  outline-offset: 2px;
+}
+
+/* ---------- 聽歌 ---------- */
+.ka-music {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px;
+  border: 1px solid var(--ka-line);
+  border-radius: var(--ka-radius);
+  background: var(--ka-surface);
+}
+.ka-music-now {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.ka-music-cover {
+  display: grid;
+  flex-shrink: 0;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  overflow: hidden;
+  border-radius: 8px;
+  background: var(--ka-surface-2);
+  color: var(--SmartThemeEmColor);
+}
+.ka-music-cover img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.ka-music.is-playing .ka-music-cover {
+  box-shadow: 0 0 0 2px var(--ka-accent);
+}
+.ka-music-text {
+  flex: 1;
+  min-width: 0;
+}
+.ka-music-title,
+.ka-music-sub {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ka-music-title {
+  font-weight: 600;
+}
+.ka-music-sub {
+  font-size: 0.82em;
+  color: var(--SmartThemeEmColor);
+}
+.ka-music.is-playing .ka-music-sub {
+  color: var(--ka-accent);
+}
+.ka-music .ka-music-sub.warn {
+  color: var(--ka-amber);
+}
+.ka-music-ctrl {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 2px;
+}
+.ka-icon-btn {
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: none;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+.ka-icon-btn:hover {
+  background: var(--ka-surface-2);
+}
+.ka-icon-btn:focus-visible {
+  outline: 2px solid var(--ka-accent);
+  outline-offset: 1px;
+}
+.ka-icon-btn.ka-music-play {
+  width: 36px;
+  height: 36px;
+  background: var(--ka-surface-2);
+}
+.menu_button.ka-music-open {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  width: 100%;
+  margin: 0;
+  padding: 8px 12px;
+  border-radius: 999px;
+  white-space: nowrap;
+  writing-mode: horizontal-tb;
+}
+.ka-music-options {
+  margin-top: 8px;
+}
+
+/* ---------- 診斷 ---------- */
+.ka-diag {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 10px 12px;
+  border: 1px solid var(--ka-line);
+  border-radius: var(--ka-radius);
+  background: var(--ka-surface);
+  font-size: 0.88em;
+}
+.ka-diag > i {
+  flex-shrink: 0;
+  margin-top: 0.25em;
+}
+.ka-diag.is-empty {
+  color: var(--SmartThemeEmColor);
+}
+.ka-diag.is-ok > i {
+  color: var(--ka-green);
+}
+.ka-diag.is-bad {
+  border-color: rgba(232, 163, 61, 0.5);
+  background: rgba(232, 163, 61, 0.08);
+}
+.ka-diag.is-bad > i {
+  color: var(--ka-amber);
+}
+.ka-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-top: 8px;
+  font-size: 0.82em;
+  color: var(--SmartThemeEmColor);
+}
+.ka-count {
+  min-width: 1.8em;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: var(--ka-surface-2);
+  font-weight: 600;
+  text-align: center;
+  color: var(--SmartThemeBodyColor);
+}
+
+.ka-footer {
+  font-size: 0.75em;
+  text-align: right;
+  opacity: 0.45;
 }
 </style>
