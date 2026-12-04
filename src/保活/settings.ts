@@ -19,6 +19,26 @@ export const TrackSchema = z.object({
 export type Track = z.infer<typeof TrackSchema>;
 export type MusicSource = Track['source'];
 
+// 導入的網易雲歌單只存編號和名稱；歌單內容會變，每次打開再重新抓
+export const PlaylistRefSchema = z.object({
+  id: z.string().regex(/^\d+$/),
+  name: z.string().default(''),
+});
+export type PlaylistRef = z.infer<typeof PlaylistRefSchema>;
+
+// 單筆壞掉只丟那一筆，不要整個清單清空
+const lenientArray = <T extends z.ZodType>(schema: T) =>
+  z
+    .array(z.unknown())
+    .default([])
+    .catch([])
+    .transform(list =>
+      list.flatMap(item => {
+        const result = schema.safeParse(item);
+        return result.success ? [result.data as z.infer<T>] : [];
+      }),
+    );
+
 const MusicSettings = z
   .object({
     showFab: z.boolean().default(false).catch(false),
@@ -27,17 +47,8 @@ const MusicSettings = z
     source: z.enum(['qq', 'netease']).default('qq').catch('qq'),
     // 角落按鈕的位置（父頁面座標）；null 表示用預設位置
     fabPos: z.object({ x: z.number(), y: z.number() }).nullable().default(null).catch(null),
-    // 單筆壞掉只丟那一筆，不要整個收藏清空
-    favorites: z
-      .array(z.unknown())
-      .default([])
-      .catch([])
-      .transform(list =>
-        list.flatMap(item => {
-          const result = TrackSchema.safeParse(item);
-          return result.success ? [result.data] : [];
-        }),
-      ),
+    favorites: lenientArray(TrackSchema),
+    playlists: lenientArray(PlaylistRefSchema),
   })
   .prefault({});
 

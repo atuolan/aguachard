@@ -284,7 +284,7 @@ import {
 import { createPipStatusSource, type PipStatus, type PipStatusSource } from './pip-status';
 import { settings } from './settings';
 
-const KEEPALIVE_VERSION = 'v6';
+const KEEPALIVE_VERSION = 'v7';
 console.info(`[保活] 腳本已加載 ${KEEPALIVE_VERSION}`);
 
 // 本機產生的靜音音檔載入失敗時才用這個遠端檔

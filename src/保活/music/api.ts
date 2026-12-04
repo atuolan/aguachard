@@ -161,6 +161,84 @@ export async function getLyric(track: Track): Promise<string> {
   return lrc;
 }
 
+// ---------- 網易雲歌單 ----------
+// 手機分享的 163cn.tv 短連結要跟著跳轉才看得到歌單編號，瀏覽器跨域拿不到跳轉網址，交給這支 Worker 展開（原始碼在 src/保活/worker/）
+const SHORT_LINK_RESOLVER = 'https://netease.aguacloud.uk';
+
+// 分享文字裡常夾著中文說明，只抓網址本身；網址可以不帶 https://
+const NETEASE_LINK = /(?:https?:\/\/)?(?:[\w-]+\.)*(?:163cn\.(?:tv|link)|music\.163\.com)\/[\w\-.~:/?#[\]@!$&'*+,;=%]*/i;
+const SHORT_HOST = /(?:^|\.)163cn\.(?:tv|link)$/i;
+
+function playlistIdFromUrl(url: string): string {
+  if (/(?:playlist|toplist)/i.test(url)) {
+    const id = url.match(/[?&]id=(\d+)/)?.[1] ?? url.match(/playlist\/(\d+)/i)?.[1];
+    if (id) return id;
+  } else if (/\/(?:song|album|artist|mv|video|djradio|program|user)\b/i.test(url)) {
+    throw new Error('這是單曲、專輯或歌手的連結，請貼歌單的連結');
+  }
+  throw new Error('連結裡找不到歌單編號');
+}
+
+async function expandShortLink(url: string): Promise<string> {
+  let d: any;
+  try {
+    d = await getJson(`${SHORT_LINK_RESOLVER}/resolve?url=${encodeURIComponent(url)}`);
+  } catch (e) {
+    console.info(`[保活] 聽歌：短連結展開失敗 ${url}：${e}`);
+    throw new Error('短連結展開失敗，請在瀏覽器打開後，複製網址列的網址再貼', { cause: e });
+  }
+  if (!d?.url) throw new Error('短連結無效或已過期');
+  return String(d.url);
+}
+
+/** 貼上的歌單連結、分享文字或純編號 → 歌單編號 */
+export async function resolvePlaylistId(input: string): Promise<string> {
+  const s = input.trim();
+  if (/^\d{3,}$/.test(s)) return s;
+  const found = s.match(NETEASE_LINK)?.[0].replace(/[.,;:!?'"]+$/, '');
+  if (!found) throw new Error('看不出是網易雲歌單的連結');
+  let url = /^https?:\/\//i.test(found) ? found : `https://${found}`;
+  if (SHORT_HOST.test(new URL(url).hostname)) url = await expandShortLink(url);
+  return playlistIdFromUrl(url);
+}
+
+export type PlaylistDetail = { id: string; name: string; cover: string; total: number; tracks: Track[] };
+
+// 網易雲圖片網址加 ?param= 可以直接拿縮圖
+const neteaseThumb = (url: unknown) => (url ? `${toHttps(String(url))}?param=300y300` : '');
+
+export async function fetchPlaylist(id: string): Promise<PlaylistDetail> {
+  // 沒寫在 GD 文件裡的接口，原樣回網易雲的歌單詳情；超過 1000 首只回前 1000 首
+  const d = await getJson(`${GD}?types=playlist&source=netease&id=${encodeURIComponent(id)}`, 20_000);
+  const p = d?.playlist;
+  if (d?.code !== 200 || !p) throw new Error('讀不到這個歌單（可能是私密歌單或已被刪除）');
+  // 同一首重複加進歌單時只留一首，佇列不收重複的歌
+  const seen = new Set<string>();
+  const tracks: Track[] = (Array.isArray(p.tracks) ? p.tracks : []).flatMap((x: any) =>
+    x?.id && !seen.has(String(x.id)) && seen.add(String(x.id))
+      ? [
+          {
+            source: 'netease',
+            id: String(x.id),
+            title: String(x.name ?? ''),
+            artist: Array.isArray(x.ar) ? x.ar.map((a: any) => a?.name ?? '').filter(Boolean).join(' / ') : '',
+            album: String(x.al?.name ?? ''),
+            cover: neteaseThumb(x.al?.picUrl),
+            picId: '',
+            duration: Math.round((Number(x.dt) || 0) / 1000),
+          },
+        ]
+      : [],
+  );
+  return {
+    id: String(p.id ?? id),
+    name: String(p.name ?? ''),
+    cover: neteaseThumb(p.coverImgUrl),
+    total: Number(p.trackCount) || tracks.length,
+    tracks,
+  };
+}
+
 // ---------- 封面（網易雲） ----------
 export async function getCoverUrl(track: Track): Promise<string> {
   if (track.cover || track.source !== 'netease' || !track.picId) return track.cover;

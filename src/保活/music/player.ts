@@ -435,7 +435,7 @@ watch(
 // 關掉再打開時，面板回到上次的位置和分頁（只在這次開著酒館期間記得）
 export const windowUi = reactive({
   pos: null as { x: number; y: number } | null,
-  tab: 'search' as 'search' | 'fav' | 'queue',
+  tab: 'search' as 'search' | 'playlist' | 'fav' | 'queue',
 });
 
 // ---------- 搜尋（關掉面板再打開，結果還在） ----------

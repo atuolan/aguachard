@@ -86,6 +86,96 @@
         <div class="mw-credit">音樂台</div>
       </template>
 
+      <!-- 歌單：列表 -->
+      <template v-else-if="tab === 'playlist' && !playlistView.openId">
+        <div class="mw-search">
+          <form class="mw-search-row" @submit.prevent="importPlaylist()">
+            <input
+              v-model="playlistView.input"
+              class="text_pole mw-input"
+              type="text"
+              placeholder="貼上網易雲歌單連結或編號"
+              enterkeyhint="go"
+              autocomplete="off"
+            />
+            <button
+              class="mw-go"
+              type="submit"
+              title="導入歌單"
+              :disabled="playlistView.importing || !playlistView.input.trim()"
+            >
+              <i class="fa-solid" :class="playlistView.importing ? 'fa-hourglass-half' : 'fa-arrow-right'"></i>
+            </button>
+          </form>
+          <div v-if="playlistView.importError" class="mw-hint warn">
+            <i class="fa-solid fa-triangle-exclamation"></i> {{ playlistView.importError }}
+          </div>
+        </div>
+        <div class="mw-list">
+          <div
+            v-for="p in playlists"
+            :key="p.id"
+            class="mw-pl"
+            role="button"
+            tabindex="0"
+            :title="`打開 ${p.name || p.id}`"
+            @click="openPlaylist(p)"
+            @keydown.enter.prevent="openPlaylist(p)"
+          >
+            <div class="mw-pl-icon"><i class="fa-solid fa-list-ul"></i></div>
+            <div class="mw-pl-name">{{ p.name || `歌單 ${p.id}` }}</div>
+            <button class="mw-pl-del" title="移除這個歌單" @click.stop="removePlaylist(p.id)">
+              <i class="fa-solid fa-xmark"></i>
+            </button>
+          </div>
+        </div>
+        <div v-if="!playlists.length" class="mw-state">
+          <i class="fa-solid fa-compact-disc mw-state-icon"></i>
+          <span>在網易雲的歌單按「分享 → 複製連結」，貼到上面就能導入</span>
+        </div>
+      </template>
+
+      <!-- 歌單：內容 -->
+      <template v-else-if="tab === 'playlist'">
+        <div class="mw-pl-head">
+          <button class="mw-icon-btn" title="回到歌單列表" @click="closePlaylist">
+            <i class="fa-solid fa-chevron-left"></i>
+          </button>
+          <div class="mw-pl-head-text">
+            <div class="mw-pl-head-name">{{ playlistView.name || '歌單' }}</div>
+            <div class="mw-pl-head-sub">{{ playlistSub }}</div>
+          </div>
+          <button v-if="playlistView.tracks.length" class="mw-pill" @click="playList(playlistView.tracks)">
+            <i class="fa-solid fa-play"></i>
+            全部播放
+          </button>
+        </div>
+        <div class="mw-list">
+          <TrackRow
+            v-for="(t, i) in playlistView.tracks"
+            :key="trackKey(t)"
+            :track="t"
+            :active="isCurrent(t)"
+            :fav="favoriteKeys.has(trackKey(t))"
+            @play="playList(playlistView.tracks, i)"
+            @fav="toggleFavorite(t)"
+            @add="onEnqueue(t)"
+          />
+        </div>
+        <div v-if="playlistView.loading" class="mw-state"><i class="fa-solid fa-hourglass-half"></i> 歌單載入中…</div>
+        <div v-else-if="playlistView.error" class="mw-state">
+          <span class="mw-warn-text"><i class="fa-solid fa-triangle-exclamation"></i> {{ playlistView.error }}</span>
+          <button class="mw-pill" @click="reloadPlaylist">
+            <i class="fa-solid fa-rotate-right"></i>
+            重試
+          </button>
+        </div>
+        <div v-else-if="!playlistView.tracks.length" class="mw-state">這個歌單沒有歌</div>
+        <div v-else-if="playlistView.total > playlistView.tracks.length" class="mw-credit">
+          歌單共 {{ playlistView.total }} 首，只拿得到前 {{ playlistView.tracks.length }} 首
+        </div>
+      </template>
+
       <!-- 收藏 -->
       <template v-else-if="tab === 'fav'">
         <div v-if="favorites.length" class="mw-list-head">
@@ -124,7 +214,7 @@
         </div>
         <div v-else class="mw-state">
           <i class="fa-solid fa-list mw-state-icon"></i>
-          <span>還沒有歌。在搜尋或收藏點一首，就會排進來</span>
+          <span>還沒有歌。在搜尋、歌單或收藏點一首，就會排進來</span>
         </div>
         <div class="mw-list">
           <TrackRow
@@ -248,6 +338,7 @@ import {
   togglePlay,
   windowUi,
 } from './player';
+import { closePlaylist, importPlaylist, openPlaylist, playlistView, reloadPlaylist, removePlaylist } from './playlists';
 import TrackRow from './TrackRow.vue';
 
 const SOURCES: { id: MusicSource; label: string }[] = [
@@ -260,9 +351,11 @@ const tab = computed({
   set: v => (windowUi.tab = v),
 });
 const favorites = computed(() => settings.value.music.favorites);
+const playlists = computed(() => settings.value.music.playlists);
 const track = computed(() => currentTrack.value);
 const tabs = computed(() => [
   { id: 'search' as const, label: '搜尋', icon: 'fa-magnifying-glass', count: 0 },
+  { id: 'playlist' as const, label: '歌單', icon: 'fa-compact-disc', count: playlists.value.length },
   { id: 'fav' as const, label: '收藏', icon: 'fa-heart', count: favorites.value.length },
   { id: 'queue' as const, label: '佇列', icon: 'fa-list', count: music.queue.length },
 ]);
@@ -278,6 +371,10 @@ function setSource(source: MusicSource) {
 function isCurrent(t: Track) {
   return !!track.value && trackKey(track.value) === trackKey(t);
 }
+const playlistSub = computed(() => {
+  if (playlistView.loading && !playlistView.tracks.length) return '載入中…';
+  return playlistView.total ? `${playlistView.total} 首` : '';
+});
 function onEnqueue(t: Track) {
   if (enqueue(t)) toastr.success(`已加到佇列：${t.title}`, '', { timeOut: 1500 });
   else toastr.info('這首已經在佇列裡了', '', { timeOut: 1500 });
@@ -350,6 +447,7 @@ const drag = useDrag({
   line-height: 1.45;
   -webkit-backdrop-filter: blur(var(--SmartThemeBlurStrength, 10px));
   backdrop-filter: blur(var(--SmartThemeBlurStrength, 10px));
+  container-type: inline-size;
 }
 
 /* ---------- 標題列（可拖動） ---------- */
@@ -398,7 +496,8 @@ const drag = useDrag({
 .mw-icon-btn:focus-visible,
 .mw-play:focus-visible,
 .mw-tab:focus-visible,
-.mw-seg-opt:focus-visible {
+.mw-seg-opt:focus-visible,
+.mw-pl-del:focus-visible {
   outline: 2px solid var(--mw-accent);
   outline-offset: 1px;
 }
@@ -407,7 +506,7 @@ const drag = useDrag({
 .mw-tabs {
   display: grid;
   flex-shrink: 0;
-  grid-template-columns: repeat(3, 1fr);
+  grid-template-columns: repeat(4, 1fr);
   gap: 4px;
   margin: 0 10px;
   padding: 4px;
@@ -419,9 +518,11 @@ const drag = useDrag({
   display: flex;
   align-items: center;
   justify-content: center;
-  gap: 6px;
+  gap: 5px;
+  min-width: 0;
   margin: 0;
-  padding: 6px 4px;
+  padding: 6px 2px;
+  white-space: nowrap;
   border: 1px solid transparent;
   border-radius: 7px;
   background: none;
@@ -454,6 +555,12 @@ const drag = useDrag({
   background: var(--mw-surface-2);
   font-size: 0.78em;
   text-align: center;
+}
+/* 手機上四個分頁擠不下圖示 */
+@container (max-width: 360px) {
+  .mw-tab > i {
+    display: none;
+  }
 }
 
 /* ---------- 內容 ---------- */
@@ -580,6 +687,92 @@ const drag = useDrag({
   font-size: 1.8em;
   opacity: 0.4;
 }
+.mw-hint {
+  padding: 0 10px;
+  font-size: 0.82em;
+}
+.mw-hint.warn,
+.mw-warn-text {
+  color: #e8a33d;
+}
+
+/* ---------- 歌單 ---------- */
+.mw-pl {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 8px;
+  border-radius: 8px;
+  cursor: pointer;
+  user-select: none;
+}
+.mw-pl:hover {
+  background: var(--mw-surface-2);
+}
+.mw-pl:focus-visible {
+  outline: 2px solid var(--mw-accent);
+  outline-offset: -2px;
+}
+.mw-pl-icon {
+  display: grid;
+  flex-shrink: 0;
+  place-items: center;
+  width: 40px;
+  height: 40px;
+  border-radius: 6px;
+  background: var(--mw-surface-2);
+  color: var(--SmartThemeEmColor);
+}
+.mw-pl-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.mw-pl-del {
+  display: grid;
+  flex-shrink: 0;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: none;
+  color: var(--SmartThemeEmColor);
+  font: inherit;
+  cursor: pointer;
+}
+.mw-pl-del:hover {
+  background: var(--mw-surface-2);
+  color: var(--SmartThemeBodyColor);
+}
+.mw-pl-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 4px 8px;
+}
+.mw-pl-head-text {
+  flex: 1;
+  min-width: 0;
+}
+.mw-pl-head-name,
+.mw-pl-head-sub {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.mw-pl-head-name {
+  font-weight: 600;
+}
+.mw-pl-head-sub {
+  font-size: 0.8em;
+  color: var(--SmartThemeEmColor);
+}
+
 .mw-credit {
   padding: 12px 8px 4px;
   font-size: 0.72em;
