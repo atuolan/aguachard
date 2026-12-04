@@ -43,11 +43,13 @@
           <template v-if="settings.streamMode === 'ambient'">
             <div class="ka-note">
               <i class="fa-solid fa-circle-info"></i>
-              <span>和音樂、遊戲同時播放，不暫停背景音樂，也不佔控制中心</span>
+              <span v-if="isAndroid">安卓做不到完全不搶：別的 App 的聲音會變小，少數 App 會直接暫停</span>
+              <span v-else>和音樂、遊戲同時播放，不暫停背景音樂，也不佔控制中心</span>
             </div>
             <div v-if="isTauriTavern" class="ka-note">
               <i class="fa-solid fa-circle-info"></i>
-              <span>TT 裡背景主要靠 TT 內建保護，這個模式不會暫停音樂，多測試看看</span>
+              <span v-if="isAndroid">TT 裡背景主要靠 TT 內建保護（生成時的常駐通知），關掉 TT 的生成通知就沒有</span>
+              <span v-else>TT 裡背景主要靠 TT 內建保護，這個模式不會暫停音樂，多測試看看</span>
             </div>
             <div v-else-if="!audioSessionSupported" class="ka-note">
               <i class="fa-solid fa-circle-info"></i>
@@ -284,11 +286,14 @@ import {
 import { createPipStatusSource, type PipStatus, type PipStatusSource } from './pip-status';
 import { settings } from './settings';
 
-const KEEPALIVE_VERSION = 'v7';
+const KEEPALIVE_VERSION = 'v8';
 console.info(`[保活] 腳本已加載 ${KEEPALIVE_VERSION}`);
 
 // 本機產生的靜音音檔載入失敗時才用這個遠端檔
 const SILENT_AUDIO_URL = 'https://bqb.aguacloud.uk/%E7%84%A1%E8%81%B2%E9%9F%B3%E9%A0%BB10%E5%88%86%E9%90%98.m4a';
+// 安卓環境音用的靜音音檔長度（秒）。Chromium 對 5 秒以內的媒體只要「可壓低」的暫時焦點，
+// 別的 App 變小聲；超過 5 秒就要完整焦點，別的 App 的歌會被停掉
+const SHORT_SILENT_SECONDS = 4;
 // Worker 心跳間隔；背景診斷用它判斷心跳是不是停了
 const HEARTBEAT_MS = 15_000;
 // H.264 Baseline、854×480 5fps、10 分鐘、215 KB
@@ -310,6 +315,8 @@ const TRIGGER_SELECTOR = '#send_but, #option_regenerate, #option_continue, #mes_
 // 背景環境音模式靠 navigator.audioSession（WebKit，iOS 16.4+）把音訊類別設成 ambient；
 // 偵測不到時照樣能選，只是改不了音訊類別，實際效果等同音頻模式
 console.info(`[保活] audioSession ${audioSessionSupported ? '可用' : '偵測不到'}`);
+// 安卓沒有 audioSession，只能靠音檔長度決定要哪種音訊焦點
+const isAndroid = /Android/i.test(window.parent.navigator.userAgent);
 
 // 點歌面板與角落按鈕要放在酒館主頁上，不是腳本的 iframe 裡
 const parentBody = window.parent.document.body;
@@ -324,7 +331,7 @@ const isAmbient = computed(() => settings.value.streamMode === 'ambient');
 
 // ---------- 介面顯示 ----------
 const MODES = [
-  { value: 'ambient', icon: 'fa-leaf', name: '環境音', tags: ['不搶音樂', '可鎖屏'] },
+  { value: 'ambient', icon: 'fa-leaf', name: '環境音', tags: [isAndroid ? '壓低音樂' : '不搶音樂', '可鎖屏'] },
   { value: 'audio', icon: 'fa-music', name: '音頻', tags: ['暫停音樂', '可鎖屏'] },
   { value: 'pip', icon: 'fa-clone', name: '子母畫面', tags: ['不搶音樂', 'iOS 需亮屏'] },
 ] as const;
@@ -378,6 +385,8 @@ const S = {
   // 酒館助手 generate/generateRaw 的進行中生成：id → 開始時間
   helperGenerations: new Map<string, number>(),
   silentBlobUrl: null as string | null,
+  // 安卓環境音用的短音檔
+  shortSilentBlobUrl: null as string | null,
   // 播放被拒（缺使用者手勢），已掛上點一下就恢復的監聽
   gestureArmed: false,
 };
@@ -772,8 +781,12 @@ function clearMediaSession() {
 function createSilentAudio() {
   if (S.silentAudioEl) return;
   try {
-    S.silentBlobUrl ??= createSilentWavUrl();
-    const el = new Audio(S.silentBlobUrl);
+    // 換模式會先 stop() 銷毀這個元素，所以建立時看當下的模式就好
+    const short = isAndroid && isAmbient.value;
+    const url = short
+      ? (S.shortSilentBlobUrl ??= createSilentWavUrl(SHORT_SILENT_SECONDS))
+      : (S.silentBlobUrl ??= createSilentWavUrl());
+    const el = new Audio(url);
     el.loop = true;
     // 只在桌面瀏覽器有效：iOS 的 volume 唯讀、固定是 1，聽不見全靠音檔本身是靜音
     el.volume = 0.001;
@@ -782,6 +795,11 @@ function createSilentAudio() {
     el.addEventListener('error', () => {
       if (el !== S.silentAudioEl || fellBack) return;
       fellBack = true;
+      // 遠端檔長 10 分鐘，在安卓會要完整焦點、停掉別的 App 的歌，環境音寧可不放
+      if (short) {
+        console.warn('[保活] 本機靜音音檔無法播放');
+        return;
+      }
       console.warn('[保活] 本機靜音音檔無法播放，改用遠端音檔');
       el.src = SILENT_AUDIO_URL;
       if (isActive.value) startSilentAudio();
@@ -1317,6 +1335,7 @@ onUnmounted(() => {
   document.removeEventListener('visibilitychange', onVisibilityDiag);
   document.removeEventListener('visibilitychange', onVisibilityPipStatus);
   if (S.silentBlobUrl) URL.revokeObjectURL(S.silentBlobUrl);
+  if (S.shortSilentBlobUrl) URL.revokeObjectURL(S.shortSilentBlobUrl);
   genListener.stop();
   genStartListener.stop();
   genStopListener.stop();
