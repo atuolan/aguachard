@@ -286,7 +286,7 @@ import {
 import { createPipStatusSource, type PipStatus, type PipStatusSource } from './pip-status';
 import { settings } from './settings';
 
-const KEEPALIVE_VERSION = 'v8';
+const KEEPALIVE_VERSION = 'v9';
 console.info(`[保活] 腳本已加載 ${KEEPALIVE_VERSION}`);
 
 // 本機產生的靜音音檔載入失敗時才用這個遠端檔
@@ -294,6 +294,9 @@ const SILENT_AUDIO_URL = 'https://bqb.aguacloud.uk/%E7%84%A1%E8%81%B2%E9%9F%B3%E
 // 安卓環境音用的靜音音檔長度（秒）。Chromium 對 5 秒以內的媒體只要「可壓低」的暫時焦點，
 // 別的 App 變小聲；超過 5 秒就要完整焦點，別的 App 的歌會被停掉
 const SHORT_SILENT_SECONDS = 4;
+// iOS 環境音用的靜音音檔長度（秒）。WebKit 不讓 0.95 秒以內的純音訊進控制中心，跟音訊類別無關；
+// 光靠 ambient 擋不住，類別偶爾掉回 auto 時 10 秒的檔就會冒出來
+const TINY_SILENT_SECONDS = 0.5;
 // Worker 心跳間隔；背景診斷用它判斷心跳是不是停了
 const HEARTBEAT_MS = 15_000;
 // H.264 Baseline、854×480 5fps、10 分鐘、215 KB
@@ -387,6 +390,8 @@ const S = {
   silentBlobUrl: null as string | null,
   // 安卓環境音用的短音檔
   shortSilentBlobUrl: null as string | null,
+  // iOS 環境音用的極短音檔，進不了控制中心
+  tinySilentBlobUrl: null as string | null,
   // 播放被拒（缺使用者手勢），已掛上點一下就恢復的監聽
   gestureArmed: false,
 };
@@ -783,9 +788,12 @@ function createSilentAudio() {
   try {
     // 換模式會先 stop() 銷毀這個元素，所以建立時看當下的模式就好
     const short = isAndroid && isAmbient.value;
+    const tiny = !isAndroid && isAmbient.value;
     const url = short
       ? (S.shortSilentBlobUrl ??= createSilentWavUrl(SHORT_SILENT_SECONDS))
-      : (S.silentBlobUrl ??= createSilentWavUrl());
+      : tiny
+        ? (S.tinySilentBlobUrl ??= createSilentWavUrl(TINY_SILENT_SECONDS))
+        : (S.silentBlobUrl ??= createSilentWavUrl());
     const el = new Audio(url);
     el.loop = true;
     // 只在桌面瀏覽器有效：iOS 的 volume 唯讀、固定是 1，聽不見全靠音檔本身是靜音
@@ -1336,6 +1344,7 @@ onUnmounted(() => {
   document.removeEventListener('visibilitychange', onVisibilityPipStatus);
   if (S.silentBlobUrl) URL.revokeObjectURL(S.silentBlobUrl);
   if (S.shortSilentBlobUrl) URL.revokeObjectURL(S.shortSilentBlobUrl);
+  if (S.tinySilentBlobUrl) URL.revokeObjectURL(S.tinySilentBlobUrl);
   genListener.stop();
   genStartListener.stop();
   genStopListener.stop();
