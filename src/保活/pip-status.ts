@@ -23,29 +23,32 @@ export interface PipStatusSource {
 }
 
 // 全部建在 win（酒館主頁）那邊，跟 <video> 同一個視窗；建不起來回傳 null，改用預錄影片
-export function createPipStatusSource(win: Window): PipStatusSource | null {
+export function createPipStatusSource(win: Window, withAudio = true): PipStatusSource | null {
   const w = win as any;
   const canvas = win.document.createElement('canvas');
   const g = canvas.getContext('2d');
   const AC = w.AudioContext ?? w.webkitAudioContext;
-  if (!g || !AC || !w.MediaStream || typeof canvas.captureStream !== 'function') return null;
+  if (!g || (withAudio && !AC) || typeof canvas.captureStream !== 'function') return null;
   canvas.width = W;
   canvas.height = H;
 
   let actx: AudioContext | null = null;
   try {
-    actx = new AC() as AudioContext;
-    const osc = actx.createOscillator();
-    osc.frequency.value = 1;
-    const gain = actx.createGain();
-    gain.gain.value = 0.001;
-    const dest = actx.createMediaStreamDestination();
-    osc.connect(gain).connect(dest);
-    osc.start();
-    const stream: MediaStream = new w.MediaStream([
-      ...canvas.captureStream().getVideoTracks(),
-      ...dest.stream.getAudioTracks(),
-    ]);
+    let osc: OscillatorNode | undefined;
+    let audioTrack: MediaStreamTrack | undefined;
+    if (withAudio) {
+      actx = new AC() as AudioContext;
+      osc = actx.createOscillator();
+      osc.frequency.value = 1;
+      const gain = actx.createGain();
+      gain.gain.value = 0.001;
+      const dest = actx.createMediaStreamDestination();
+      osc.connect(gain).connect(dest);
+      osc.start();
+      audioTrack = dest.stream.getAudioTracks()[0];
+    }
+    const stream = canvas.captureStream();
+    if (audioTrack) stream.addTrack(audioTrack);
 
     let status: PipStatus = 'idle';
     let sub = '';
@@ -77,17 +80,17 @@ export function createPipStatusSource(win: Window): PipStatusSource | null {
         paint();
       },
       resumeAudio() {
-        if (ctx.state !== 'running' && ctx.state !== 'closed') ctx.resume().catch(() => {});
+        if (ctx && ctx.state !== 'running' && ctx.state !== 'closed') ctx.resume().catch(() => {});
       },
       dispose() {
         clearInterval(timer);
         for (const track of stream.getTracks()) track.stop();
         try {
-          osc.stop();
+          osc?.stop();
         } catch {
           /* 已停 */
         }
-        ctx.close().catch(() => {});
+        ctx?.close().catch(() => {});
       },
     };
   } catch (e) {

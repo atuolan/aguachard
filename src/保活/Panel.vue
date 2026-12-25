@@ -25,9 +25,16 @@
         <!-- 模式 -->
         <div class="ka-group">
           <div class="ka-label">保活模式</div>
+          <label class="ka-switch-row">
+            <span class="ka-row-text">
+              <span class="ka-row-title">鴻蒙相容模式</span>
+              <span class="ka-row-desc">{{ harmonyDetected ? '已偵測到鴻蒙' : '鴻蒙未自動辨識時可手動開啟' }}</span>
+            </span>
+            <input v-model="harmony" type="checkbox" class="ka-switch" />
+          </label>
           <div class="ka-tiles">
             <label
-              v-for="m in MODES"
+              v-for="m in modes"
               :key="m.value"
               class="ka-pick ka-tile"
               :class="{ selected: settings.streamMode === m.value }"
@@ -40,7 +47,19 @@
               </span>
             </label>
           </div>
-          <template v-if="settings.streamMode === 'ambient'">
+          <div v-if="harmony" class="ka-note">
+            <i class="fa-solid fa-circle-info"></i>
+            <span v-if="isAmbient">
+              切換 App 或鎖屏時持續播放靜音音檔，被打斷會自動重試。其他音樂可能變小聲，系統仍可能暫停背景網頁。
+            </span>
+            <span v-else-if="settings.streamMode === 'pip'">
+              先點小窗的 🖼，看到浮窗後再切換 App。影片保持靜音。若無法開啟，請改用系統分割畫面。鎖屏可能中斷。
+            </span>
+            <span v-else>
+              鎖屏可試此模式，可能暫停其他 App 的音樂。播放被打斷時會讓出音訊。鴻蒙仍可能暫停背景網頁。
+            </span>
+          </div>
+          <template v-else-if="settings.streamMode === 'ambient'">
             <div class="ka-note">
               <i class="fa-solid fa-circle-info"></i>
               <span v-if="isAndroid">安卓做不到完全不搶：別的 App 的聲音會變小，少數 App 會直接暫停</span>
@@ -193,7 +212,7 @@
           </div>
           <div class="ka-note">
             <i class="fa-solid fa-circle-info"></i>
-            <span>放歌時頁面本身就不會被凍結；保活的靜音會先讓開，歌停了再接回來</span>
+            <span>內建播放器放歌時會暫停保活音訊。背景播放仍受系統限制。</span>
           </div>
         </div>
 
@@ -251,7 +270,7 @@
               diag.report || '還沒有紀錄。保活中切到背景超過 30 秒再回來，這裡會顯示背景期間心跳有沒有停'
             }}</span>
           </div>
-          <div class="ka-meta">
+          <div v-if="!harmony || isAmbient" class="ka-meta">
             <i class="fa-solid fa-rotate-right"></i>
             <span>本次啟動後被打斷又自動恢復</span>
             <span class="ka-count">{{ diag.recoveries }}</span>
@@ -271,6 +290,7 @@
 
 <script setup lang="ts">
 import { computed, onUnmounted, ref, watch } from 'vue';
+import { createAmbientRetry, watchAmbientProgress } from './ambient-retry';
 import { audioSessionSupported, createSilentWavUrl, restoreAudioSession, setAmbientAudioSession } from './audio-util';
 import MusicFab from './music/MusicFab.vue';
 import MusicWindow from './music/MusicWindow.vue';
@@ -286,7 +306,7 @@ import {
 import { createPipStatusSource, type PipStatus, type PipStatusSource } from './pip-status';
 import { settings } from './settings';
 
-const KEEPALIVE_VERSION = 'v9';
+const KEEPALIVE_VERSION = 'v12';
 console.info(`[保活] 腳本已加載 ${KEEPALIVE_VERSION}`);
 
 // 本機產生的靜音音檔載入失敗時才用這個遠端檔
@@ -310,16 +330,25 @@ const QR_BUTTON_NAME_STOP = '⏹ 停止保活';
 
 // 僅生成時保活：生成結束後再等一段時間才停（秒數由使用者選），留給 MVU 更新、旁支生成與通知收尾，連續重骰也不會一停一開
 const IDLE_STOP_DELAY_OPTIONS = [10, 15, 20] as const;
-// 酒館助手的旁支生成若出錯沒發結束事件，超過這個時間就不再當成進行中
-const HELPER_GENERATION_STALE_MS = 10 * 60_000;
+// 生成若出錯沒發結束事件，超過這個時間就不再只靠開始事件判斷
+const GENERATION_STALE_MS = 10 * 60_000;
 // 這些按鈕按下時就在手勢內開始播放；iOS 只允許在使用者點擊當下起播
-const TRIGGER_SELECTOR = '#send_but, #option_regenerate, #option_continue, #mes_continue, #mes_impersonate, .swipe_right';
+const TRIGGER_SELECTOR =
+  '#send_but, #option_regenerate, #option_continue, #mes_continue, #mes_impersonate, .swipe_right';
 
 // 背景環境音模式靠 navigator.audioSession（WebKit，iOS 16.4+）把音訊類別設成 ambient；
 // 偵測不到時照樣能選，只是改不了音訊類別，實際效果等同音頻模式
 console.info(`[保活] audioSession ${audioSessionSupported ? '可用' : '偵測不到'}`);
 // 安卓沒有 audioSession，只能靠音檔長度決定要哪種音訊焦點
 const isAndroid = /Android/i.test(window.parent.navigator.userAgent);
+const harmonyDetected = /OpenHarmony|HarmonyOS|ArkWeb\//i.test(window.parent.navigator.userAgent);
+const harmony = computed({
+  get: () => settings.value.harmonyCompat ?? harmonyDetected,
+  set(value: boolean) {
+    settings.value.harmonyCompat = value;
+    onModeChange();
+  },
+});
 
 // 點歌面板與角落按鈕要放在酒館主頁上，不是腳本的 iframe 裡
 const parentBody = window.parent.document.body;
@@ -328,20 +357,43 @@ const parentBody = window.parent.document.body;
 // isActive：媒體與心跳真正在跑
 const isPlaying = ref(false);
 const isActive = ref(false);
-// PiP 每次都要手動進子母畫面，不適合跟著生成開關，只有兩種音訊模式能用偵測
-const isDetectMode = computed(() => settings.value.trigger === 'generation' && settings.value.streamMode !== 'pip');
+// PiP 每次都要手動進子母畫面，只有兩種音訊模式跟著生成開關。
 const isAmbient = computed(() => settings.value.streamMode === 'ambient');
+const harmonyAmbient = computed(() => harmony.value && isAmbient.value);
+const isDetectMode = computed(() => settings.value.trigger === 'generation' && settings.value.streamMode !== 'pip');
+const audioInterrupted = ref(false);
+const ambientState = ref<'normal' | 'retrying' | 'gesture' | 'failed'>('normal');
+const ambientRetry = createAmbientRetry(() => resumeIfNeeded());
+const pipOpen = ref(false);
 
 // ---------- 介面顯示 ----------
-const MODES = [
-  { value: 'ambient', icon: 'fa-leaf', name: '環境音', tags: [isAndroid ? '壓低音樂' : '不搶音樂', '可鎖屏'] },
-  { value: 'audio', icon: 'fa-music', name: '音頻', tags: ['暫停音樂', '可鎖屏'] },
-  { value: 'pip', icon: 'fa-clone', name: '子母畫面', tags: ['不搶音樂', 'iOS 需亮屏'] },
-] as const;
+const modes = computed(() =>
+  harmony.value
+    ? [
+        { value: 'ambient', icon: 'fa-leaf', name: '環境音', tags: ['可能壓低音樂', '背景保活'] },
+        { value: 'audio', icon: 'fa-music', name: '音頻', tags: ['可能停歌', '鎖屏嘗試'] },
+        { value: 'pip', icon: 'fa-clone', name: '子母畫面', tags: ['靜音', '切換 App'] },
+      ]
+    : [
+        { value: 'ambient', icon: 'fa-leaf', name: '環境音', tags: [isAndroid ? '壓低音樂' : '不搶音樂', '可鎖屏'] },
+        { value: 'audio', icon: 'fa-music', name: '音頻', tags: ['暫停音樂', '可鎖屏'] },
+        { value: 'pip', icon: 'fa-clone', name: '子母畫面', tags: ['不搶音樂', 'iOS 需亮屏'] },
+      ],
+);
 const MODE_NAMES = { ambient: '背景環境音', audio: '音頻', pip: '子母畫面' } as const;
 const statusState = computed(() => (!isPlaying.value ? 'off' : isActive.value ? 'active' : 'standby'));
-const statusTitle = computed(() => ({ off: '未啟動', active: '保活中', standby: '待命中' })[statusState.value]);
+const statusTitle = computed(() => {
+  if (ambientState.value === 'retrying') return '環境音恢復中';
+  if (ambientState.value === 'gesture') return '請點一下啟動環境音';
+  if (ambientState.value === 'failed') return '環境音載入失敗';
+  if (audioInterrupted.value) return '音頻已暫停';
+  if (harmony.value && isActive.value && settings.value.streamMode === 'pip') {
+    return pipOpen.value ? '子母畫面已開啟' : '尚未開啟子母畫面';
+  }
+  return { off: '未啟動', active: '保活中', standby: '待命中' }[statusState.value];
+});
 const statusSub = computed(() => {
+  if (audioInterrupted.value) return '已讓出播放權，請停止後重新啟動';
   const mode = MODE_NAMES[settings.value.streamMode];
   if (statusState.value === 'standby') return `送出訊息後自動開始 · ${mode}`;
   return `${mode} · ${isDetectMode.value ? '僅生成時' : '常駐'}`;
@@ -371,7 +423,11 @@ const S = {
   oscillator: null as OscillatorNode | null,
   gainNode: null as GainNode | null,
   silentAudioEl: null as HTMLAudioElement | null,
+  ambientProgress: null as ReturnType<typeof watchAmbientProgress> | null,
+  ownsMediaSession: false,
+  mainStartedAt: null as number | null,
   heartbeatWorker: null as Worker | null,
+  heartbeatTimer: null as ReturnType<typeof setInterval> | null,
   workerBlobUrl: null as string | null,
   webLockAbortController: null as AbortController | null,
   broadcastChannel: null as BroadcastChannel | null,
@@ -387,11 +443,7 @@ const S = {
   idleTimer: null as ReturnType<typeof setTimeout> | null,
   // 酒館助手 generate/generateRaw 的進行中生成：id → 開始時間
   helperGenerations: new Map<string, number>(),
-  silentBlobUrl: null as string | null,
-  // 安卓環境音用的短音檔
-  shortSilentBlobUrl: null as string | null,
-  // iOS 環境音用的極短音檔，進不了控制中心
-  tinySilentBlobUrl: null as string | null,
+  silentUrls: new Map<number, string>(),
   // 播放被拒（缺使用者手勢），已掛上點一下就恢復的監聽
   gestureArmed: false,
 };
@@ -446,7 +498,7 @@ function startPipVideo() {
         <div class="pip-cta" style="position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:4px;background:rgba(0,0,0,0.55);color:#fff;font-size:13px;text-align:center;cursor:pointer;">
           <span class="pip-cta-icon" style="font-size:26px;">🖼</span>
           <span class="pip-cta-title">點這裡開啟子母畫面</span>
-          <span class="pip-cta-sub" style="font-size:11px;opacity:0.75;">開啟後才算真正保活</span>
+          <span class="pip-cta-sub" style="font-size:11px;opacity:0.75;">看到浮窗後再切換 App</span>
         </div>
         <div class="pip-pill" style="display:none;position:absolute;inset:0;align-items:center;justify-content:center;gap:4px;background:rgba(0,0,0,0.6);color:#fff;font-size:12px;cursor:pointer;user-select:none;">
           <span class="pip-pill-dot" style="width:8px;height:8px;border-radius:50%;background:#888;flex-shrink:0;"></span>
@@ -457,7 +509,8 @@ function startPipVideo() {
 
     const video = dialog.querySelector('video')!;
     // 能畫生成狀態就用畫布畫面，建不起來才用預錄影片
-    const statusSource = createPipStatusSource(window.parent);
+    const silentPip = harmony.value;
+    const statusSource = createPipStatusSource(window.parent, !silentPip);
     if (statusSource) {
       S.pipStatusSource = statusSource;
       video.srcObject = statusSource.stream;
@@ -513,7 +566,7 @@ function startPipVideo() {
     };
     const togglePip = async () => {
       if (unsupported) {
-        toastr.warning('此環境不支援子母畫面，請改用 🎵 音頻模式');
+        toastr.warning(silentPip ? '請用系統分割畫面讓酒館保持可見' : '此環境不支援子母畫面，請改用 🎵 音頻模式');
         return;
       }
       try {
@@ -524,10 +577,12 @@ function startPipVideo() {
         }
         // iOS 要求非 muted 才能進入 PiP。聲音一打開，iOS 就把酒館當成在放音樂、停掉別的 App 的歌、佔走控制中心，
         // 所以先把音訊類別設成環境音（同環境音模式），也不設鎖屏的媒體資訊。放歌時音訊類別歸聽歌，不動
-        if (!music.playing) setAmbientAudioSession();
-        S.pipStatusSource?.resumeAudio();
-        video.muted = false;
-        video.volume = 0.001;
+        if (!silentPip) {
+          if (!music.playing) setAmbientAudioSession();
+          S.pipStatusSource?.resumeAudio();
+          video.muted = false;
+          video.volume = 0.001;
+        }
         if (video.paused) void video.play().catch(() => {});
         if (typeof video.requestPictureInPicture === 'function') {
           try {
@@ -571,15 +626,19 @@ function startPipVideo() {
             { timeOut: 8000 },
           );
         } else {
-          markUnsupported('請改用 🎵 音頻模式，或用 Safari 開啟');
-          toastr.warning('此環境不支援子母畫面，請改用 🎵 音頻模式');
+          markUnsupported(silentPip ? '請改用系統分割畫面讓酒館保持可見' : '請改用 🎵 音頻模式，或用 Safari 開啟');
+          toastr.warning(silentPip ? '請用系統分割畫面讓酒館保持可見' : '此環境不支援子母畫面，請改用 🎵 音頻模式');
         }
       }
     };
+    if (silentPip && (typeof video.requestPictureInPicture !== 'function' || pDoc.pictureInPictureEnabled === false)) {
+      markUnsupported('請改用系統分割畫面讓酒館保持可見');
+    }
     dialog.querySelector('.pip-enter')!.addEventListener('click', togglePip);
     cta.addEventListener('click', togglePip);
     // 提示層跟著實際 PiP 狀態顯示/隱藏，退出子母畫面後會再出現提醒
     const syncCta = () => {
+      if (S.pipVideoEl === video) pipOpen.value = isInPip();
       cta.style.display = collapsed || isInPip() ? 'none' : 'flex';
     };
     video.addEventListener('enterpictureinpicture', syncCta);
@@ -669,6 +728,7 @@ function startPipVideo() {
   }
 }
 function stopPipVideo() {
+  pipOpen.value = false;
   if (!S.pipVideoEl) return;
   // 影片建在父頁面，PiP 狀態也掛在父頁面的 document 上
   const pDoc = window.parent.document;
@@ -690,8 +750,18 @@ function acquireWebLock() {
   releaseWebLock();
   if (!('locks' in navigator)) return;
   S.webLockAbortController = new AbortController();
+  const { signal } = S.webLockAbortController;
   navigator.locks
-    .request('tavern-keep-alive', { signal: S.webLockAbortController.signal }, () => new Promise<void>(() => {}))
+    .request(
+      'tavern-keep-alive',
+      { signal },
+      () =>
+        new Promise<void>(resolve => {
+          // signal 只能取消排隊，取得鎖後要結束 callback 才能釋放
+          if (signal.aborted) resolve();
+          else signal.addEventListener('abort', () => resolve(), { once: true });
+        }),
+    )
     .catch(e => {
       if (e.name !== 'AbortError') console.warn('[保活] Web Lock 失敗:', e);
     });
@@ -741,6 +811,7 @@ function suspendSilentOscillator() {
 // 實作在 audio-util.ts，聽歌放歌前也要用到。
 // 子母畫面也用 ambient：小窗的影片要開聲音才進得了子母畫面，不用 ambient 會停掉別的 App 的歌
 function applyAudioSession() {
+  if (harmony.value && !isAmbient.value) return;
   if (isAmbient.value || settings.value.streamMode === 'pip') setAmbientAudioSession();
   else restoreAudioSession();
 }
@@ -749,7 +820,7 @@ function applyAudioSession() {
 // iOS 只允許在使用者點擊當下起播；酒館重新載入後自動啟動的保活會被拒，要等使用者點一下
 function onGestureResume() {
   disarmGestureResume();
-  resumeIfNeeded();
+  resumeIfNeeded(true);
 }
 function armGestureResume() {
   if (S.gestureArmed) return;
@@ -773,11 +844,21 @@ function disarmGestureResume() {
 // 聽歌有載入歌時，鎖屏資訊和控制鍵歸聽歌，保活不去動
 function setupMediaSession() {
   if (!('mediaSession' in navigator) || music.loaded) return;
+  S.ownsMediaSession = true;
   setMediaSessionTitle(window);
-  navigator.mediaSession.setActionHandler('play', () => S.silentAudioEl?.play().catch(() => {}));
-  navigator.mediaSession.setActionHandler('pause', () => S.silentAudioEl?.play().catch(() => {}));
+  navigator.mediaSession.setActionHandler('play', () => {
+    if (!isActive.value || music.playing) return;
+    audioInterrupted.value = false;
+    startSilentAudio();
+  });
+  navigator.mediaSession.setActionHandler('pause', () => {
+    if (harmony.value) S.silentAudioEl?.pause();
+    else S.silentAudioEl?.play().catch(() => {});
+  });
 }
 function clearMediaSession() {
+  if (!S.ownsMediaSession) return;
+  S.ownsMediaSession = false;
   if (!('mediaSession' in navigator) || music.loaded) return;
   navigator.mediaSession.metadata = null;
   navigator.mediaSession.setActionHandler('play', null);
@@ -787,13 +868,11 @@ function createSilentAudio() {
   if (S.silentAudioEl) return;
   try {
     // 換模式會先 stop() 銷毀這個元素，所以建立時看當下的模式就好
-    const short = isAndroid && isAmbient.value;
-    const tiny = !isAndroid && isAmbient.value;
-    const url = short
-      ? (S.shortSilentBlobUrl ??= createSilentWavUrl(SHORT_SILENT_SECONDS))
-      : tiny
-        ? (S.tinySilentBlobUrl ??= createSilentWavUrl(TINY_SILENT_SECONDS))
-        : (S.silentBlobUrl ??= createSilentWavUrl());
+    // 鴻蒙環境音沿用安卓的短音檔，避免每半秒就循環一次。一般音頻另用長音檔。
+    let seconds = harmony.value ? 300 : 10;
+    if (isAmbient.value) seconds = harmony.value || isAndroid ? SHORT_SILENT_SECONDS : TINY_SILENT_SECONDS;
+    const url = S.silentUrls.get(seconds) ?? createSilentWavUrl(seconds);
+    S.silentUrls.set(seconds, url);
     const el = new Audio(url);
     el.loop = true;
     // 只在桌面瀏覽器有效：iOS 的 volume 唯讀、固定是 1，聽不見全靠音檔本身是靜音
@@ -804,7 +883,8 @@ function createSilentAudio() {
       if (el !== S.silentAudioEl || fellBack) return;
       fellBack = true;
       // 遠端檔長 10 分鐘，在安卓會要完整焦點、停掉別的 App 的歌，環境音寧可不放
-      if (short) {
+      if (seconds === SHORT_SILENT_SECONDS) {
+        if (harmonyAmbient.value) ambientState.value = 'failed';
         console.warn('[保活] 本機靜音音檔無法播放');
         return;
       }
@@ -815,37 +895,82 @@ function createSilentAudio() {
     el.addEventListener('ended', () => {
       if (el === S.silentAudioEl && isActive.value) startSilentAudio();
     });
+    el.addEventListener('playing', () => {
+      if (el !== S.silentAudioEl || !isActive.value || !harmonyAmbient.value || el.paused) return;
+      if (ambientState.value === 'retrying') diag.value.recoveries++;
+      ambientState.value = 'normal';
+      disarmGestureResume();
+    });
     // 保活中卻被暫停＝被系統或其他 App 打斷（來電、Siri、獨佔音訊的 App）；放歌時是保活自己讓開的，不算
     el.addEventListener('pause', () => {
-      if (el !== S.silentAudioEl || !isActive.value || music.playing) return;
+      if (el !== S.silentAudioEl || !el.paused || !isActive.value || music.playing) return;
+      if (harmonyAmbient.value) {
+        scheduleAmbientRetry();
+        return;
+      }
+      if (harmony.value) {
+        audioInterrupted.value = true;
+        return;
+      }
       diag.value.recoveries++;
       console.info(`[保活] 音頻被打斷，自動恢復（第 ${diag.value.recoveries} 次）`);
       setTimeout(() => {
-        if (isActive.value && S.silentAudioEl?.paused) startSilentAudio();
+        if (el === S.silentAudioEl && isActive.value && el.paused) startSilentAudio();
       }, 500);
     });
     S.silentAudioEl = el;
+    if (harmonyAmbient.value) {
+      S.ambientProgress = watchAmbientProgress(el, () => {
+        if (el !== S.silentAudioEl || !isActive.value || music.playing || S.gestureArmed || ambientRetry.pending)
+          return;
+        if (ambientState.value === 'failed') return;
+        // paused 仍是 false 時直接 play() 不會重新載入。沿用同一元素及本機 WAV。
+        console.info('[保活] 環境音播放進度停滯，重新載入');
+        scheduleAmbientRetry();
+        el.load();
+      });
+    }
   } catch (e) {
+    if (harmonyAmbient.value) ambientState.value = 'failed';
     console.warn('[保活] 靜音音頻建立失敗:', e);
   }
+}
+function scheduleAmbientRetry() {
+  if (ambientState.value === 'failed' || S.gestureArmed) return;
+  ambientState.value = 'retrying';
+  ambientRetry.schedule();
+}
+function resetAmbientRetry() {
+  ambientRetry.reset();
+  ambientState.value = 'normal';
 }
 // 同一個 <audio> 在手勢內播過一次後，iOS 之後通常允許它不經手勢再播，所以偵測模式閒置時只暫停、不銷毀
 function startSilentAudio() {
   // iOS 同一頁通常只讓一個聲音在放，這時候搶回來會把歌擠掉
-  if (music.playing) return;
+  if (music.playing || audioInterrupted.value) return;
+  if (harmonyAmbient.value && (ambientRetry.pending || S.gestureArmed || ambientState.value === 'failed')) return;
   createSilentAudio();
   applyAudioSession();
-  S.silentAudioEl
-    ?.play()
+  const el = S.silentAudioEl;
+  el?.play()
     .then(() => {
+      if (el !== S.silentAudioEl || !isActive.value || el.paused || music.playing) return;
       // 環境音本來就不會進控制中心，不設定媒體資訊
       if (isAmbient.value) clearMediaSession();
       else setupMediaSession();
       console.info(`[保活] 靜音音頻已啟動${isAmbient.value ? '（背景環境音）' : ''}`);
     })
     .catch(e => {
+      if (el !== S.silentAudioEl || !isActive.value || music.playing) return;
       console.warn('[保活] 靜音音頻播放失敗:', e);
-      if (e?.name === 'NotAllowedError' && isActive.value) armGestureResume();
+      if (e?.name === 'NotAllowedError') {
+        if (harmonyAmbient.value) {
+          ambientRetry.reset();
+          ambientState.value = 'gesture';
+        }
+        armGestureResume();
+      } else if (harmonyAmbient.value && el.paused) scheduleAmbientRetry();
+      else if (harmony.value && el.paused) audioInterrupted.value = true;
     });
 }
 function pauseSilentAudio() {
@@ -853,6 +978,8 @@ function pauseSilentAudio() {
   clearMediaSession();
 }
 function stopSilentAudio() {
+  S.ambientProgress?.dispose();
+  S.ambientProgress = null;
   if (S.silentAudioEl) {
     const el = S.silentAudioEl;
     S.silentAudioEl = null;
@@ -864,7 +991,7 @@ function stopSilentAudio() {
   clearMediaSession();
 }
 
-function resumeIfNeeded() {
+function resumeIfNeeded(allowAudioStart = false) {
   if (!isActive.value) return;
   const mode = settings.value.streamMode;
   // 放歌時歌本身就讓頁面在背景活著；保活的聲音先讓開，音訊類別也交給聽歌
@@ -879,10 +1006,17 @@ function resumeIfNeeded() {
     else if (!S.pipVideoEl) startPipVideo();
     return;
   }
+  if (harmony.value && mode === 'audio') {
+    // 一般音頻尊重鎖屏控制欄的暫停。環境音則由心跳與播放事件共同恢復。
+    if (allowAudioStart) startSilentAudio();
+    return;
+  }
   // iOS 被來電等打斷時是非標準的 interrupted 狀態，不只 suspended
-  if (S.audioCtx && S.audioCtx.state !== 'running' && S.audioCtx.state !== 'closed') S.audioCtx.resume().catch(() => {});
+  if (S.audioCtx && S.audioCtx.state !== 'running' && S.audioCtx.state !== 'closed')
+    S.audioCtx.resume().catch(() => {});
   else if (!S.audioCtx) startSilentOscillator();
   if (!S.silentAudioEl || S.silentAudioEl.paused) startSilentAudio();
+  else S.ambientProgress?.poll();
 }
 function onModeChange() {
   if (isPlaying.value) {
@@ -892,28 +1026,41 @@ function onModeChange() {
 }
 
 // ---------- Web Worker 心跳 ----------
+function heartbeat() {
+  if (!isActive.value) return;
+  recordHiddenBeat();
+  resumeIfNeeded();
+  // 補抓漏發的結束事件
+  scheduleIdleStop();
+}
+function useTimerHeartbeat() {
+  cleanupWorker();
+  if (!isActive.value) return;
+  console.warn('[保活] Worker 無法使用，改由頁面計時，背景心跳可能延遲');
+  S.heartbeatTimer = setInterval(heartbeat, HEARTBEAT_MS);
+}
 function startHeartbeatWorker() {
-  if (S.heartbeatWorker) return;
+  if (S.heartbeatWorker || S.heartbeatTimer || !isActive.value) return;
   // 只發 ping 不打網路：定時 HEAD 請求會反覆喚醒行動網路，耗電發熱且對保活沒有幫助
   const code = `let t=null;self.onmessage=e=>{if(e.data==='start')t=setInterval(()=>self.postMessage('ping'),${HEARTBEAT_MS});else if(e.data==='stop'){clearInterval(t);t=null;}};`;
-  const blob = new Blob([code], { type: 'application/javascript' });
-  S.workerBlobUrl = URL.createObjectURL(blob);
-  S.heartbeatWorker = new Worker(S.workerBlobUrl);
-  S.heartbeatWorker.onmessage = () => {
-    recordHiddenBeat();
-    resumeIfNeeded();
-    // 補抓漏發的結束事件
-    scheduleIdleStop();
-  };
-  S.heartbeatWorker.onerror = () => {
-    console.warn('[保活] 心跳 Worker 終止，重啟中');
-    cleanupWorker();
-    if (isActive.value) setTimeout(startHeartbeatWorker, 1000);
-  };
-  S.heartbeatWorker.postMessage('start');
+  try {
+    const blob = new Blob([code], { type: 'application/javascript' });
+    S.workerBlobUrl = URL.createObjectURL(blob);
+    const worker = new Worker(S.workerBlobUrl);
+    S.heartbeatWorker = worker;
+    worker.onmessage = heartbeat;
+    worker.onerror = () => {
+      if (worker === S.heartbeatWorker) useTimerHeartbeat();
+    };
+    worker.postMessage('start');
+  } catch {
+    // WebView 可能直接禁止建立 Blob Worker，不能因此跳過同一個手勢內的音訊播放。
+    useTimerHeartbeat();
+  }
 }
 function cleanupWorker() {
-  S.heartbeatWorker?.postMessage('stop');
+  if (S.heartbeatTimer) clearInterval(S.heartbeatTimer);
+  S.heartbeatTimer = null;
   S.heartbeatWorker?.terminate();
   S.heartbeatWorker = null;
   if (S.workerBlobUrl) {
@@ -1005,8 +1152,9 @@ function onVisibilityDiag() {
   const ok = D.maxGap <= HEARTBEAT_MS * 3;
   let text = `上次背景 ${fmtDuration(away)}，心跳 ${d.hiddenBeats} 次，最長間隔 ${fmtDuration(D.maxGap)}`;
   if (d.idleStoppedAt !== null) text += `；第 ${fmtDuration(d.idleStoppedAt - hiddenAt)} 生成結束、照設定停止保活`;
-  text += ok ? '。期間一直在跑 ✅' : '。中間停過，頁面在背景被凍結 ❌';
-  d.report = `${text}（${new Date(now).toLocaleTimeString()}，${isAmbient.value ? `背景環境音${audioSessionSupported ? '' : '・未偵測到 audioSession'}` : settings.value.streamMode === 'pip' ? 'PiP' : '音頻'}）`;
+  text += ok ? '。心跳正常，未檢查生成連線。' : '。心跳延遲，頁面可能被暫停。';
+  const mode = MODE_NAMES[settings.value.streamMode];
+  d.report = `${text}（${new Date(now).toLocaleTimeString()}，${mode}）`;
   d.reportOk = ok;
   console.info(`[保活] 背景診斷：${d.report}`);
   if (!ok) toastr.warning(text, '🎵 保活', { timeOut: 8000 });
@@ -1049,13 +1197,17 @@ watch(
 );
 
 // ---------- 僅生成時保活 ----------
-// 主生成看酒館的 body[data-generating]（出錯也會被清掉），旁支生成看酒館助手的事件
+// 部分宿主沒有同步 body[data-generating]，用開始／結束事件補判，避免生成途中誤停。
 function isGenerating() {
   const now = Date.now();
   for (const [id, startedAt] of S.helperGenerations) {
-    if (now - startedAt > HELPER_GENERATION_STALE_MS) S.helperGenerations.delete(id);
+    if (now - startedAt > GENERATION_STALE_MS) S.helperGenerations.delete(id);
   }
-  return window.parent.document.body.dataset.generating === 'true' || S.helperGenerations.size > 0;
+  return (
+    window.parent.document.body.dataset.generating === 'true' ||
+    S.helperGenerations.size > 0 ||
+    (S.mainStartedAt !== null && now - S.mainStartedAt <= GENERATION_STALE_MS)
+  );
 }
 function cancelIdleStop() {
   if (S.idleTimer) {
@@ -1103,7 +1255,7 @@ function activate() {
     acquireWebLock();
     startHeartbeatWorker();
     startBroadcastHeartbeat();
-    resumeIfNeeded();
+    resumeIfNeeded(true);
     console.info('[保活] 保活中');
   }
   // 按了送出卻沒有真的生成時，也會在延遲後自動停止
@@ -1116,6 +1268,7 @@ function deactivate() {
   cancelIdleStop();
   releaseWebLock();
   stopPipVideo();
+  resetAmbientRetry();
   suspendSilentOscillator();
   pauseSilentAudio();
   cleanupWorker();
@@ -1134,17 +1287,23 @@ function start() {
   const mode = settings.value.streamMode;
   if (isDetectMode.value) {
     armDetection();
+    if (isGenerating()) activate();
     console.info('[保活] 已啟用偵測，送出訊息後開始保活');
     return;
   }
   activate();
-  if (mode === 'pip') toastr.info('請點小窗開啟子母畫面，開啟後才算真正保活', '📌 PiP 保活');
+  if (mode === 'pip') toastr.info('請點小窗開啟子母畫面，看到浮窗後再切換 App', '📌 PiP 保活');
   console.info(`[保活] 已啟動（${mode} 模式）`);
 }
 function stop() {
+  settings.value.keepAliveEnabled = false;
+  shutdown();
+}
+// 頁面重載也會卸載面板。只釋放資源，保留使用者選擇的開關狀態。
+function shutdown() {
   if (!isPlaying.value) return;
   isPlaying.value = false;
-  settings.value.keepAliveEnabled = false;
+  audioInterrupted.value = false;
   disarmDetection();
   deactivate();
   stopSilentOscillator();
@@ -1167,10 +1326,11 @@ watch(
   () => music.playing,
   playing => {
     if (playing) {
+      resetAmbientRetry();
       S.silentAudioEl?.pause();
       return;
     }
-    if (isActive.value) resumeIfNeeded();
+    if (isActive.value) resumeIfNeeded(true);
   },
 );
 const musicSub = computed(() => {
@@ -1305,6 +1465,7 @@ function hasNewReply() {
 }
 
 const genListener = eventOn(tavern_events.GENERATION_ENDED, () => {
+  S.mainStartedAt = null;
   sendNotification();
   scheduleIdleStop();
   if (pipStatus.value !== 'generating') return;
@@ -1313,6 +1474,7 @@ const genListener = eventOn(tavern_events.GENERATION_ENDED, () => {
 });
 const genStartListener = eventOn(tavern_events.GENERATION_STARTED, (type, _option, dryRun) => {
   if (dryRun) return;
+  if (type !== 'quiet') S.mainStartedAt = Date.now();
   onGenerationStart();
   if (type === 'quiet') return;
   S.genType = type;
@@ -1323,7 +1485,10 @@ const genStartListener = eventOn(tavern_events.GENERATION_STARTED, (type, _optio
 // 酒館助手停止生成時會帶上生成 id，按酒館停止鈕則沒有參數（人就在酒館畫面上，小窗直接回待命）
 const genStopListener = eventOn(tavern_events.GENERATION_STOPPED, (id?: unknown) => {
   if (typeof id === 'string') S.helperGenerations.delete(id);
-  else pipStatus.value = 'idle';
+  else {
+    S.mainStartedAt = null;
+    pipStatus.value = 'idle';
+  }
   scheduleIdleStop();
 });
 const helperStartListener = eventOn(iframe_events.GENERATION_STARTED, id => {
@@ -1338,13 +1503,11 @@ const helperEndListener = eventOn(iframe_events.GENERATION_ENDED, (_text, id) =>
 if (settings.value.keepAliveEnabled) start();
 
 onUnmounted(() => {
-  stop();
+  shutdown();
   disposePlayer();
   document.removeEventListener('visibilitychange', onVisibilityDiag);
   document.removeEventListener('visibilitychange', onVisibilityPipStatus);
-  if (S.silentBlobUrl) URL.revokeObjectURL(S.silentBlobUrl);
-  if (S.shortSilentBlobUrl) URL.revokeObjectURL(S.shortSilentBlobUrl);
-  if (S.tinySilentBlobUrl) URL.revokeObjectURL(S.tinySilentBlobUrl);
+  for (const url of S.silentUrls.values()) URL.revokeObjectURL(url);
   genListener.stop();
   genStartListener.stop();
   genStopListener.stop();
@@ -1484,6 +1647,7 @@ onUnmounted(() => {
 
 /* ---------- 可點選項（隱藏原生 radio，保留鍵盤操作） ---------- */
 .ka-pick {
+  color: inherit;
   position: relative;
   cursor: pointer;
   user-select: none;

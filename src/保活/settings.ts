@@ -55,7 +55,8 @@ const MusicSettings = z
 const Settings = z
   .object({
     showQrButton: z.boolean().default(false),
-    // ambient：背景環境音（可和其他聲音同時播放）；audio：一般媒體播放；pip：子母畫面影片
+    // 未選時依裝置判斷，讓使用桌面版 UA 的瀏覽器也能手動開啟
+    harmonyCompat: z.boolean().optional().catch(undefined),
     streamMode: z.enum(['ambient', 'audio', 'pip']).default(DEFAULT_MODE).catch(DEFAULT_MODE),
     trigger: z.enum(['always', 'generation']).default('always').catch('always'),
     // 生成結束後幾秒停止保活（秒）
